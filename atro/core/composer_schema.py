@@ -13,6 +13,7 @@ ComposerLayoutMode = Literal[
     "split_screen",
     "blurred_frame",
     "multi_speaker_split",
+    "three_speaker_split",
     "pip_facecam",
 ]
 PipShape = Literal["circle", "rounded_rect"]
@@ -190,10 +191,12 @@ class ShotCropSegment(BaseModel):
     t_start: float = Field(default=0.0, ge=0.0)
     t_end: float = Field(default=30.0, gt=0.0)
     top_crop: CropBoxConfig = Field(default_factory=CropBoxConfig)
+    mid_crop: Optional[CropBoxConfig] = None
     bottom_crop: Optional[CropBoxConfig] = None
     shot_mode: Literal[
         "single_focus",
         "multi_speaker_split",
+        "three_speaker_split",
         "blurred_frame",
         "pip_facecam",
         "split_screen",
@@ -252,6 +255,16 @@ class LayoutLayerConfig(BaseModel):
             w=0.35,
             h=0.45,
             label="Top / Subject",
+        )
+    )
+    mid_crop: CropBoxConfig = Field(
+        default_factory=lambda: CropBoxConfig(
+            auto_detect=True,
+            x=0.33,
+            y=0.05,
+            w=0.34,
+            h=0.90,
+            label="Middle / Host",
         )
     )
     bottom_crop: CropBoxConfig = Field(
@@ -374,6 +387,7 @@ class SubtitleLayerConfig(BaseModel):
     pos_x: int = Field(default=540, ge=60, le=1020)
     pos_y: int = Field(default=1152, ge=120, le=1840)
     placement_preset: SubtitlePlacementPreset = "bottom_safe"
+    adaptive_split_anchor: bool = False
     above_speaker_gap_px: int = Field(default=40, ge=0, le=200)
     primary_color_hex: str = "#FFFFFF"
     highlight_color_hex: str = "#FACC15"
@@ -488,11 +502,51 @@ class WatermarkConfig(BaseModel):
     enabled: bool = False
     text: str = "@ATRO"
     logo_path: Optional[str] = None
+    circle_crop: bool = False
     position: WatermarkPosition = "top_right"
     pos_x: int = Field(default=920, ge=40, le=1040)
     pos_y: int = Field(default=80, ge=40, le=1880)
     opacity: float = Field(default=0.75, ge=0.05, le=1.0)
     scale: float = Field(default=1.0, ge=0.25, le=3.0)
+
+
+class SourceCreditConfig(BaseModel):
+    """Persistent top source attribution text overlay (e.g. 'TONTON SELENGKAPNYA DI / YT CHANNEL')."""
+
+    enabled: bool = False
+    prefix: str = "TONTON SELENGKAPNYA DI"
+    text: str = ""
+    font_family: str = "Impact"
+    font_size: int = Field(default=32, ge=14, le=80)
+    color_hex: str = "#FFFFFF"
+    outline_color_hex: str = "#000000"
+    outline_width: float = Field(default=4.5, ge=0.0, le=14.0)
+    pos_y: int = Field(default=68, ge=20, le=500)
+
+    @field_validator("color_hex", "outline_color_hex", mode="before")
+    @classmethod
+    def _norm_hex(cls, v: str) -> str:
+        return _normalize_hex_color(v, "#FFFFFF")
+
+
+class ShareCtaConfig(BaseModel):
+    """Animated end-of-clip 'Share' CTA pill badge popup."""
+
+    enabled: bool = False
+    label: str = "Share"
+    trigger_ratio: float = Field(default=0.84, ge=0.10, le=0.98)
+    duration_sec: float = Field(default=4.8, ge=0.8, le=20.0)
+    pos_x: int = Field(default=224, ge=40, le=960)
+    pos_y: int = Field(default=74, ge=20, le=1800)
+    bg_color_hex: str = "#F8FAFC"
+    accent_color_hex: str = "#1D9BF0"
+    text_color_hex: str = "#0F172A"
+    scale: float = Field(default=1.0, ge=0.4, le=2.5)
+
+    @field_validator("bg_color_hex", "accent_color_hex", "text_color_hex", mode="before")
+    @classmethod
+    def _norm_hex(cls, v: str) -> str:
+        return _normalize_hex_color(v, "#FFFFFF")
 
 
 ZoomCurveMode = Literal["step", "smooth_in_out", "snap_out"]
@@ -528,11 +582,13 @@ class ClimaxEffectsConfig(BaseModel):
 
 
 class OverlayLayerConfig(BaseModel):
-    """Intro banners, viewer comment bubbles, watermark, and climax effects."""
+    """Intro banners, viewer comment bubbles, watermark, source credit, CTA & climax effects."""
 
     hook_banner: HookBannerConfig = Field(default_factory=HookBannerConfig)
     comment_bubbles: list[CommentBubbleItem] = Field(default_factory=list)
     watermark: WatermarkConfig = Field(default_factory=WatermarkConfig)
+    source_credit: SourceCreditConfig = Field(default_factory=SourceCreditConfig)
+    share_cta: ShareCtaConfig = Field(default_factory=ShareCtaConfig)
     climax_effects: ClimaxEffectsConfig = Field(default_factory=ClimaxEffectsConfig)
 
 
@@ -546,7 +602,7 @@ class ComposerSfxCue(BaseModel):
 
 
 class AudioLayerConfig(BaseModel):
-    """Local backsound folder, track selection, ducking, loudnorm, and contextual SFX settings."""
+    """Local backsound folder, track selection, ducking, loudnorm, censor, and contextual SFX settings."""
 
     backsound_enabled: bool = True
     backsound_dir: Optional[str] = None
@@ -556,6 +612,7 @@ class AudioLayerConfig(BaseModel):
     audio_ducking: bool = True
     vocal_loudnorm: bool = True
     contextual_sfx_enabled: bool = False
+    censor_profanity_enabled: bool = False
     sfx_cues: list[ComposerSfxCue] = Field(default_factory=list)
 
 

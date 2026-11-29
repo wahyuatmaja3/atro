@@ -86,6 +86,7 @@ async def _run_pipeline_cli(
     base_url: Optional[str],
     api_key: Optional[str],
     whisper_model: Optional[str],
+    template_id: Optional[str] = None,
 ) -> int:
     settings = load_settings()
     if backsound_dir:
@@ -139,6 +140,7 @@ async def _run_pipeline_cli(
         state = load_state(job_dir)
         final_state = await orchestrator.run_job(state, resume=True)
     else:
+        style_ov = {"ready_template_id": template_id} if template_id else None
         if local_file:
             request = JobRequest(
                 source_type="local_file",
@@ -156,6 +158,7 @@ async def _run_pipeline_cli(
                 enable_opening_tts=enable_opening_tts,
                 enable_backsound=enable_backsound,
                 enable_viral_polish=enable_viral_polish,
+                initial_style_overrides=style_ov,
             )
         else:
             if not url:
@@ -176,6 +179,7 @@ async def _run_pipeline_cli(
                 enable_opening_tts=enable_opening_tts,
                 enable_backsound=enable_backsound,
                 enable_viral_polish=enable_viral_polish,
+                initial_style_overrides=style_ov,
             )
         state = create_job_state(settings.workspace_dir, request)
         final_state = await orchestrator.run_job(state, resume=False)
@@ -242,6 +246,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["podcast", "game"],
         default=settings.default_edit_format,
         help="Format editan klip (podcast atau game).",
+    )
+    p_run.add_argument(
+        "--template",
+        dest="template_id",
+        default=None,
+        help="ID template Composer (mis. podcast_clipper_interaktif).",
     )
     p_run.add_argument(
         "--framing",
@@ -326,6 +336,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 base_url=args.base_url,
                 api_key=args.api_key,
                 whisper_model=args.whisper_model,
+                template_id=args.template_id,
             )
         )
 

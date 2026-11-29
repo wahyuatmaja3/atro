@@ -112,6 +112,15 @@ def compute_split_geometry(
     )
 
 
+def compute_three_split_panel_heights(height: int) -> tuple[int, int, int]:
+    """Compute even `(h1, h2, h3)` panel heights summing exactly to even canvas `height`."""
+    h = max(120, int(height) - (int(height) % 2))
+    h1 = _make_even(h / 3.0, 40, h - 80)
+    h2 = _make_even((h - h1) / 2.0, 40, h - h1 - 40)
+    h3 = max(40, h - h1 - h2)
+    return h1, h2, h3
+
+
 def compute_pip_rect(
     canvas_w: int,
     canvas_h: int,
@@ -180,6 +189,8 @@ def _effective_shot_mode_at(layout: LayoutLayerConfig, rel_t: float) -> str:
             "blurred_frame",
             "pip_facecam",
             "split_screen",
+            "multi_speaker_split",
+            "three_speaker_split",
         ):
             return shot.shot_mode
     return layout.mode
@@ -200,19 +211,34 @@ def _resolve_zoom_anchor(
     eff_mode = _effective_shot_mode_at(layout, rel_t)
 
     if clean == "gameplay":
-        if eff_mode == "split_screen":
+        if eff_mode in ("split_screen", "multi_speaker_split"):
             top_r = float(layout.split_ratio_top)
             return 0.5, round(max(0.52, min(0.84, top_r + (1.0 - top_r) * 0.50)), 4)
         return 0.5, 0.52
 
     # clean == "facecam"
-    if eff_mode == "split_screen":
+    if eff_mode in ("split_screen", "multi_speaker_split"):
         top_r = float(layout.split_ratio_top)
         return 0.5, round(max(0.14, min(0.45, top_r * 0.50)), 4)
+    if eff_mode == "three_speaker_split":
+        return 0.5, 0.50
     if eff_mode == "pip_facecam":
         px, py, pip_w, pip_h = compute_pip_rect(cw, ch, layout)
         return round((px + pip_w * 0.5) / max(1, cw), 4), round((py + pip_h * 0.5) / max(1, ch), 4)
     if eff_mode == "single_focus":
+        shot = _shot_at_time(layout, rel_t)
+        if shot is not None and shot.speaker_faces:
+            face = None
+            if shot.face_id and shot.face_id in shot.speaker_faces:
+                face = shot.speaker_faces[shot.face_id]
+            elif shot.speaker_id and shot.speaker_id in shot.speaker_faces:
+                face = shot.speaker_faces[shot.speaker_id]
+            else:
+                face = next(iter(shot.speaker_faces.values()))
+            crop = shot.top_crop
+            fx = (face.x + face.w * 0.5 - crop.x) / max(0.05, crop.w)
+            fy = (face.y + face.h * 0.40 - crop.y) / max(0.05, crop.h)
+            return round(max(0.25, min(0.75, fx)), 4), round(max(0.22, min(0.62, fy)), 4)
         return 0.5, 0.42
     # blurred_frame: locate face in center frame if known
     shot = _shot_at_time(layout, rel_t)
@@ -273,7 +299,10 @@ def resolve_interactive_zoom_windows(
                 continue
             spec = get_sfx_context(cue.sfx_name)
             if target_mode == "auto_context":
-                role_hint = spec.zoom_role if (spec is not None and spec.zoom_role != "none") else "gameplay"
+                if _effective_shot_mode_at(config.layout, ct) == "single_focus":
+                    role_hint = "facecam"
+                else:
+                    role_hint = spec.zoom_role if (spec is not None and spec.zoom_role != "none") else "gameplay"
             else:
                 role_hint = target_mode
             candidates.append((ws, we, role_hint))
@@ -282,8 +311,11 @@ def resolve_interactive_zoom_windows(
         base_wins = zoom_punch_windows(climax, main_dur, shift=0.0)
         for idx, (ws, we) in enumerate(base_wins):
             if target_mode == "auto_context":
-                shot = _shot_at_time(config.layout, 0.5 * (ws + we))
-                if shot is not None and shot.reason == "reaction":
+                mid_t = 0.5 * (ws + we)
+                shot = _shot_at_time(config.layout, mid_t)
+                if _effective_shot_mode_at(config.layout, mid_t) == "single_focus" or (
+                    shot is not None and shot.reason == "reaction"
+                ):
                     role_hint = "facecam"
                 else:
                     role_hint = "gameplay" if idx % 2 == 0 else "facecam"
@@ -301,8 +333,11 @@ def resolve_interactive_zoom_windows(
             overlaps = any(not (we <= cs - 0.35 or ws >= ce + 0.35) for cs, ce, _ in candidates)
             if not overlaps and (we - ws) >= 0.35:
                 if target_mode == "auto_context":
-                    role_hint = "gameplay" if alt_idx % 2 == 0 else "facecam"
-                    alt_idx += 1
+                    if _effective_shot_mode_at(config.layout, 0.5 * (ws + we)) == "single_focus":
+                        role_hint = "facecam"
+                    else:
+                        role_hint = "gameplay" if alt_idx % 2 == 0 else "facecam"
+                        alt_idx += 1
                 else:
                     role_hint = target_mode
                 candidates.append((ws, we, role_hint))
@@ -524,6 +559,26 @@ def _panel_for_face(
         px, py, pip_w, pip_h = compute_pip_rect(cw, ch, layout)
         return top_crop, px, py, pip_w, pip_h
 
+    if eff_mode == "three_speaker_split":
+        mid_crop = shot.mid_crop if (shot is not None and shot.mid_crop is not None) else layout.mid_crop
+        h1, h2, h3 = compute_three_split_panel_heights(ch)
+        fcx = face.x + face.w * 0.5
+        fcy = face.y + face.h * 0.5
+
+        def _dscore(c: CropBoxConfig) -> tuple[int, float]:
+            inside = int(c.x <= fcx <= c.x + c.w and c.y <= fcy <= c.y + c.h)
+            dx = fcx - (c.x + c.w * 0.5)
+            dy = fcy - (c.y + c.h * 0.5)
+            return inside, -(dx * dx + dy * dy)
+
+        opts = [
+            (_dscore(top_crop), top_crop, 0, h1),
+            (_dscore(mid_crop), mid_crop, h1, h2),
+            (_dscore(bot_crop), bot_crop, h1 + h2, h3),
+        ]
+        _, best_crop, py, ph = max(opts, key=lambda item: item[0])
+        return best_crop, 0, py, cw, ph
+
     # split_screen or multi_speaker_split: pick whichever panel contains the face center
     geom = compute_split_geometry(cw, ch, layout.split_ratio_top, layout.divider.angle_deg)
     fcx = face.x + face.w * 0.5
@@ -634,7 +689,21 @@ def resolve_chunks_anchor_positions(
     ch = max(320, int(canvas_h or config.canvas_height))
 
     if subs.placement_preset != "above_speaker":
-        return [(float(subs.pos_x), float(subs.pos_y)) for _ in chunks]
+        if not getattr(subs, "adaptive_split_anchor", False):
+            return [(float(subs.pos_x), float(subs.pos_y)) for _ in chunks]
+        adaptive_positions: list[tuple[float, float]] = []
+        for chunk in chunks:
+            mid_t = 0.5 * (float(chunk.start) + float(chunk.end))
+            eff_mode = _effective_shot_mode_at(config.layout, mid_t)
+            if eff_mode in ("split_screen", "multi_speaker_split"):
+                y_val = float(max(140, min(ch - 140, int(round(ch * config.layout.split_ratio_top)))))
+                adaptive_positions.append((float(cw // 2), y_val))
+            elif eff_mode == "three_speaker_split":
+                h1, h2, _ = compute_three_split_panel_heights(ch)
+                adaptive_positions.append((float(cw // 2), float(h1 + h2)))
+            else:
+                adaptive_positions.append((float(subs.pos_x), float(subs.pos_y)))
+        return adaptive_positions
 
     fallback_pos = (float(cw // 2), float(resolve_bottom_safe_y(cw, ch)))
     gap_px = float(getattr(subs, "above_speaker_gap_px", 40))

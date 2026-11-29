@@ -1064,6 +1064,7 @@ class ClipStudioWidget(QWidget):
         self.layout_mode_combo.addItem("Wajah Mengambang / PiP Facecam (Gameplay Penuh)", "pip_facecam")
         self.layout_mode_combo.addItem("Bingkai Tengah + Blur (Streamer)", "blurred_frame")
         self.layout_mode_combo.addItem("Bagi 2 Pembicara (Multi-Speaker)", "multi_speaker_split")
+        self.layout_mode_combo.addItem("Bagi 3 Pembicara (Stack Vertikal)", "three_speaker_split")
         self.layout_mode_combo.currentIndexChanged.connect(self._on_ui_mutated)
         mf.addRow("Jenis Tata Letak", self.layout_mode_combo)
 
@@ -1151,7 +1152,7 @@ class ClipStudioWidget(QWidget):
         self.group_mode_combo.addItem("Split 2 Pembicara", "grid")
         self.group_mode_combo.currentIndexChanged.connect(self._on_ui_mutated)
         self.min_shot_spin = QDoubleSpinBox()
-        self.min_shot_spin.setRange(0.8, 3.0)
+        self.min_shot_spin.setRange(0.3, 3.0)
         self.min_shot_spin.setSingleStep(0.1)
         self.min_shot_spin.setDecimals(1)
         self.min_shot_spin.setSuffix(" s")
@@ -1886,12 +1887,18 @@ class ClipStudioWidget(QWidget):
         cbf.addLayout(cb_form)
         vbox.addWidget(cb_grp)
 
-        # 3. Watermark / Channel Logo
-        wm_grp = QGroupBox("Watermark / Logo Channel")
+        # 3. Watermark / Channel Logo / Source Credit / Share CTA
+        wm_grp = QGroupBox("Watermark, Kredit Sumber && CTA Share")
         wmf = QFormLayout(wm_grp)
+        wm_chk_row = QHBoxLayout()
         self.wm_enabled_chk = QCheckBox("Tampilkan Watermark")
         self.wm_enabled_chk.toggled.connect(self._on_ui_mutated)
-        wmf.addRow(self.wm_enabled_chk)
+        self.wm_circle_chk = QCheckBox("Crop Bulat")
+        self.wm_circle_chk.toggled.connect(self._on_ui_mutated)
+        wm_chk_row.addWidget(self.wm_enabled_chk)
+        wm_chk_row.addWidget(self.wm_circle_chk)
+        wm_chk_row.addStretch()
+        wmf.addRow(wm_chk_row)
 
         wm_txt_row = QHBoxLayout()
         self.wm_text_edit = QLineEdit("@ATRO")
@@ -1925,6 +1932,19 @@ class ClipStudioWidget(QWidget):
         wm_pos_row.addWidget(QLabel("Opacity"))
         wm_pos_row.addWidget(self.wm_opacity_slider, 1)
         wmf.addRow("Posisi & Opacity", wm_pos_row)
+
+        sc_row = QHBoxLayout()
+        self.source_credit_chk = QCheckBox("Kredit Sumber")
+        self.source_credit_chk.toggled.connect(self._on_ui_mutated)
+        self.source_credit_edit = QLineEdit()
+        self.source_credit_edit.setPlaceholderText("YT NAMA CHANNEL - ACARA")
+        self.source_credit_edit.textChanged.connect(lambda _t: self._on_ui_mutated())
+        self.share_cta_chk = QCheckBox("Pil CTA Share")
+        self.share_cta_chk.toggled.connect(self._on_ui_mutated)
+        sc_row.addWidget(self.source_credit_chk)
+        sc_row.addWidget(self.source_credit_edit, 1)
+        sc_row.addWidget(self.share_cta_chk)
+        wmf.addRow("Kredit & CTA", sc_row)
         vbox.addWidget(wm_grp)
 
         # 4. Climax Effects
@@ -2097,6 +2117,10 @@ class ClipStudioWidget(QWidget):
         self.ctx_sfx_chk = QCheckBox("SFX Meme Kontekstual (Sesuai Bahasan Klip)")
         self.ctx_sfx_chk.toggled.connect(self._on_ui_mutated)
         form.addRow(self.ctx_sfx_chk)
+
+        self.censor_profanity_chk = QCheckBox("Auto-Sensor Kata Kasar (Mute + Bleep Censor)")
+        self.censor_profanity_chk.toggled.connect(self._on_ui_mutated)
+        form.addRow(self.censor_profanity_chk)
 
         self.sfx_cues_table = QTableWidget(0, 3)
         self.sfx_cues_table.setHorizontalHeaderLabels(["Detik (s)", "Nama SFX", "Vol (0-1)"])
@@ -2684,10 +2708,17 @@ class ClipStudioWidget(QWidget):
 
         wm = cfg.overlays.watermark
         self.wm_enabled_chk.setChecked(wm.enabled)
+        if hasattr(self, "wm_circle_chk"):
+            self.wm_circle_chk.setChecked(bool(getattr(wm, "circle_crop", False)))
         self.wm_text_edit.setText(wm.text)
         wm_idx = self.wm_pos_combo.findData(wm.position)
         self.wm_pos_combo.setCurrentIndex(max(0, wm_idx))
         self.wm_opacity_slider.setValue(int(round(wm.opacity * 100)))
+        if hasattr(self, "source_credit_chk"):
+            self.source_credit_chk.setChecked(bool(cfg.overlays.source_credit.enabled))
+            self.source_credit_edit.setText(cfg.overlays.source_credit.text)
+        if hasattr(self, "share_cta_chk"):
+            self.share_cta_chk.setChecked(bool(cfg.overlays.share_cta.enabled))
 
         cl = cfg.overlays.climax_effects
         self.climax_contrast_chk.setChecked(cl.contrast_boost_enabled)
@@ -2725,6 +2756,8 @@ class ClipStudioWidget(QWidget):
         self.vocal_loudnorm_chk.setChecked(au.vocal_loudnorm)
         self.opening_tts_chk.setChecked(cfg.timing.opening_tts_enabled)
         self.ctx_sfx_chk.setChecked(au.contextual_sfx_enabled)
+        if hasattr(self, "censor_profanity_chk"):
+            self.censor_profanity_chk.setChecked(bool(getattr(au, "censor_profanity_enabled", False)))
         self._reload_sfx_cues_table()
 
         # Transcript Table + Interactive Word Panel
@@ -2944,9 +2977,16 @@ class ClipStudioWidget(QWidget):
 
         wm = cfg.overlays.watermark
         wm.enabled = self.wm_enabled_chk.isChecked()
+        if hasattr(self, "wm_circle_chk"):
+            wm.circle_crop = self.wm_circle_chk.isChecked()
         wm.text = self.wm_text_edit.text()
         wm.position = self.wm_pos_combo.currentData() or "top_right"
         wm.opacity = self.wm_opacity_slider.value() / 100.0
+        if hasattr(self, "source_credit_chk"):
+            cfg.overlays.source_credit.enabled = self.source_credit_chk.isChecked()
+            cfg.overlays.source_credit.text = self.source_credit_edit.text()
+        if hasattr(self, "share_cta_chk"):
+            cfg.overlays.share_cta.enabled = self.share_cta_chk.isChecked()
 
         cl = cfg.overlays.climax_effects
         cl.contrast_boost_enabled = self.climax_contrast_chk.isChecked()
@@ -2976,6 +3016,8 @@ class ClipStudioWidget(QWidget):
         au.vocal_loudnorm = self.vocal_loudnorm_chk.isChecked()
         cfg.timing.opening_tts_enabled = self.opening_tts_chk.isChecked()
         au.contextual_sfx_enabled = self.ctx_sfx_chk.isChecked()
+        if hasattr(self, "censor_profanity_chk"):
+            au.censor_profanity_enabled = self.censor_profanity_chk.isChecked()
 
         self._update_hook_intro_info_label()
         self._refresh_preview()

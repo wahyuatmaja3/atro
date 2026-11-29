@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller specification for ATRO (--onedir default, --onefile via ATRO_ONEFILE=1)."""
 
+import importlib.util
 import os
 from pathlib import Path
 
@@ -43,7 +44,7 @@ assets_dir = project_root / "atro" / "assets"
 if assets_dir.is_dir():
     for asset_file in assets_dir.glob("*.onnx"):
         datas.append((str(asset_file), "atro/assets"))
-    for subdir in ("templates", "sfx", "diarization"):
+    for subdir in ("templates", "sfx", "backsound", "diarization"):
         sub_path = assets_dir / subdir
         if sub_path.is_dir():
             for child in sub_path.rglob("*"):
@@ -55,6 +56,13 @@ if assets_dir.is_dir():
 for pkg in ("ctranslate2", "onnxruntime", "cv2"):
     try:
         binaries += collect_dynamic_libs(pkg)
+    except Exception:
+        pass
+
+for nvidia_pkg in ("nvidia.cublas", "nvidia.cudnn", "nvidia.cuda_runtime"):
+    try:
+        if importlib.util.find_spec(nvidia_pkg) is not None:
+            binaries += collect_dynamic_libs(nvidia_pkg)
     except Exception:
         pass
 

@@ -39,7 +39,9 @@ from atro.core.composer_schema import (
     FaceAnchorBox,
     HookBannerConfig,
     LayoutLayerConfig,
+    ShareCtaConfig,
     ShotCropSegment,
+    SourceCreditConfig,
     TransitionConfig,
     WatermarkConfig,
 )
@@ -59,6 +61,7 @@ from atro.modules.cutter.subtitle_anchors import (
     compute_pip_rect,
     compute_pixel_crop_rect,
     compute_split_geometry,
+    compute_three_split_panel_heights,
     evaluate_zoom_at_time,
     resolve_chunks_anchor_positions,
     resolve_interactive_zoom_windows,
@@ -1432,41 +1435,84 @@ def render_watermark_card_image(
     if not wm.enabled:
         return None
     sc = max(0.25, min(3.0, float(wm.scale)))
+    circle_mode = bool(getattr(wm, "circle_crop", False))
 
     img: Optional[QImage] = None
     if wm.logo_path and Path(wm.logo_path).is_file():
         loaded = QImage(wm.logo_path)
         if not loaded.isNull():
-            target_w = max(48, int(round(170 * sc)))
-            scaled = loaded.scaledToWidth(target_w, Qt.TransformationMode.SmoothTransformation)
-            img = QImage(scaled.size(), QImage.Format.Format_RGBA8888)
-            img.fill(Qt.GlobalColor.transparent)
-            p = QPainter(img)
-            p.setOpacity(max(0.05, min(1.0, float(wm.opacity))))
-            p.drawImage(0, 0, scaled)
-            p.end()
+            if circle_mode:
+                side = max(48, int(round(124 * sc)))
+                src_side = min(loaded.width(), loaded.height())
+                sx = (loaded.width() - src_side) // 2
+                sy = (loaded.height() - src_side) // 2
+                cropped = loaded.copy(sx, sy, src_side, src_side).scaled(
+                    side, side, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation
+                )
+                img = QImage(side, side, QImage.Format.Format_RGBA8888)
+                img.fill(Qt.GlobalColor.transparent)
+                p = QPainter(img)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                p.setOpacity(max(0.05, min(1.0, float(wm.opacity))))
+                cpath = QPainterPath()
+                cpath.addEllipse(QRectF(2.0, 2.0, float(side - 4), float(side - 4)))
+                p.save()
+                p.setClipPath(cpath)
+                p.drawImage(0, 0, cropped)
+                p.restore()
+                p.setPen(QPen(QColor("#FFFFFF"), 3.0))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(QRectF(2.0, 2.0, float(side - 4), float(side - 4)))
+                p.end()
+            else:
+                target_w = max(48, int(round(170 * sc)))
+                scaled = loaded.scaledToWidth(target_w, Qt.TransformationMode.SmoothTransformation)
+                img = QImage(scaled.size(), QImage.Format.Format_RGBA8888)
+                img.fill(Qt.GlobalColor.transparent)
+                p = QPainter(img)
+                p.setOpacity(max(0.05, min(1.0, float(wm.opacity))))
+                p.drawImage(0, 0, scaled)
+                p.end()
 
     if img is None:
         text = (wm.text or "").strip()
         if not text:
             return None
-        font = QFont("Segoe UI", max(14, int(round(28 * sc))))
-        font.setBold(True)
-        fm = QFontMetrics(font)
-        w = min(canvas_w - 40, fm.horizontalAdvance(text) + 36)
-        h = fm.height() + 18
-        img = QImage(w, h, QImage.Format.Format_RGBA8888)
-        img.fill(Qt.GlobalColor.transparent)
-        p = QPainter(img)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setOpacity(max(0.05, min(1.0, float(wm.opacity))))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(15, 17, 23, 150))
-        p.drawRoundedRect(QRectF(0, 0, w, h), 10.0, 10.0)
-        p.setFont(font)
-        p.setPen(QColor("#F8FAFC"))
-        p.drawText(QRectF(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, text)
-        p.end()
+        if circle_mode:
+            side = max(64, int(round(118 * sc)))
+            img = QImage(side, side, QImage.Format.Format_RGBA8888)
+            img.fill(Qt.GlobalColor.transparent)
+            p = QPainter(img)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setOpacity(max(0.05, min(1.0, float(wm.opacity))))
+            p.setPen(QPen(QColor("#FFFFFF"), 3.5))
+            p.setBrush(QColor("#FACC15"))
+            p.drawEllipse(QRectF(3.0, 3.0, float(side - 6), float(side - 6)))
+            lbl = text.lstrip("@").strip()[:10] or "CLIP"
+            b_font = QFont("Impact", max(12, int(round(22 * sc))))
+            b_font.setBold(True)
+            p.setFont(b_font)
+            p.setPen(QColor("#0F172A"))
+            p.drawText(QRectF(8.0, 8.0, float(side - 16), float(side - 16)), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, lbl)
+            p.end()
+        else:
+            font = QFont("Segoe UI", max(14, int(round(28 * sc))))
+            font.setBold(True)
+            fm = QFontMetrics(font)
+            w = min(canvas_w - 40, fm.horizontalAdvance(text) + 36)
+            h = fm.height() + 18
+            img = QImage(w, h, QImage.Format.Format_RGBA8888)
+            img.fill(Qt.GlobalColor.transparent)
+            p = QPainter(img)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setOpacity(max(0.05, min(1.0, float(wm.opacity))))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(15, 17, 23, 150))
+            p.drawRoundedRect(QRectF(0, 0, w, h), 10.0, 10.0)
+            p.setFont(font)
+            p.setPen(QColor("#F8FAFC"))
+            p.drawText(QRectF(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, text)
+            p.end()
 
     margin = 36
     iw, ih = img.width(), img.height()
@@ -1499,6 +1545,201 @@ def draw_watermark_on_painter(
     img, x, y = card
     painter.save()
     painter.drawImage(QPointF(float(x), float(y)), img)
+    painter.restore()
+
+
+def render_source_credit_card_image(
+    sc: SourceCreditConfig,
+    canvas_w: int = 1080,
+) -> Optional[tuple[QImage, int, int]]:
+    """Render 2-line persistent outlined top source credit badge cleanly into RGBA QImage."""
+    ensure_qt_gui_app()
+    if not sc.enabled:
+        return None
+    line1 = (sc.prefix or "").strip().upper()
+    line2 = (sc.text or "").strip().upper()
+    lines_txt = [ln for ln in (line1, line2) if ln]
+    if not lines_txt:
+        return None
+
+    scale_w = max(0.45, float(canvas_w) / 1080.0)
+    f_size = max(13, int(round(int(sc.font_size) * scale_w)))
+    font = QFont(sc.font_family or "Impact", f_size)
+    font.setBold(True)
+    fm = QFontMetrics(font)
+    line_h = int(round(fm.height() * 1.12))
+    pad_x = max(18, int(round(24 * scale_w)))
+    pad_y = max(10, int(round(12 * scale_w)))
+    max_tw = max(fm.horizontalAdvance(ln) for ln in lines_txt)
+    w = min(max(120, canvas_w - 40), max_tw + pad_x * 2)
+    h = line_h * len(lines_txt) + pad_y * 2
+
+    img = QImage(w, h, QImage.Format.Format_RGBA8888)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+    fill_col = qcolor_from_hex(sc.color_hex, "#FFFFFF")
+    out_col = qcolor_from_hex(sc.outline_color_hex, "#000000")
+    out_w = max(1.0, float(sc.outline_width) * scale_w)
+
+    for idx_l, ln in enumerate(lines_txt):
+        tw = fm.horizontalAdvance(ln)
+        lx = max(4.0, (w - tw) * 0.5)
+        ly = float(pad_y + idx_l * line_h + fm.ascent())
+        _draw_stroked_word(
+            painter=p,
+            x=lx,
+            baseline_y=ly,
+            text=ln,
+            font=font,
+            fill_color=fill_col,
+            outline_color=out_col,
+            outline_width=out_w,
+            shadow_color=QColor(0, 0, 0, 185),
+            shadow_depth=2.0 * scale_w,
+            scale=1.0,
+        )
+    p.end()
+
+    x = (canvas_w - w) // 2
+    y = max(16, int(round(int(sc.pos_y) * scale_w)))
+    return img, x, y
+
+
+def draw_source_credit_on_painter(
+    painter: QPainter,
+    sc: SourceCreditConfig,
+    canvas_w: int,
+) -> None:
+    """Draw persistent top source credit onto QPainter."""
+    card = render_source_credit_card_image(sc, canvas_w=canvas_w)
+    if card is None:
+        return
+    img, x, y = card
+    painter.save()
+    painter.drawImage(QPointF(float(x), float(y)), img)
+    painter.restore()
+
+
+def render_share_cta_card_image(
+    cta: ShareCtaConfig,
+    canvas_w: int = 1080,
+) -> Optional[tuple[QImage, int, int]]:
+    """Render 'Share' CTA pill with blue share-arrow glyph & click cursor into RGBA QImage."""
+    ensure_qt_gui_app()
+    if not cta.enabled:
+        return None
+    label = (cta.label or "Share").strip() or "Share"
+    scale_w = max(0.45, float(canvas_w) / 1080.0) * max(0.4, min(2.5, float(cta.scale)))
+    font = QFont("Segoe UI", max(11, int(round(24 * scale_w))))
+    font.setBold(True)
+    fm = QFontMetrics(font)
+    icon_d = max(18, int(round(32 * scale_w)))
+    pad_x = max(10, int(round(16 * scale_w)))
+    pad_y = max(6, int(round(10 * scale_w)))
+    tw = fm.horizontalAdvance(label)
+    pill_w = pad_x + icon_d + int(round(10 * scale_w)) + tw + pad_x + int(round(14 * scale_w))
+    pill_h = max(icon_d + pad_y * 2, fm.height() + pad_y * 2)
+    extra_bot = int(round(10 * scale_w))
+    w = pill_w + int(round(8 * scale_w))
+    h = pill_h + extra_bot
+
+    img = QImage(w, h, QImage.Format.Format_RGBA8888)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+    # Drop shadow + white rounded pill
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(0, 0, 0, 95))
+    p.drawRoundedRect(QRectF(2.0, 3.0, float(pill_w), float(pill_h)), pill_h * 0.5, pill_h * 0.5)
+    p.setPen(QPen(QColor(0, 0, 0, 40), max(1.0, 1.5 * scale_w)))
+    p.setBrush(qcolor_from_hex(cta.bg_color_hex, "#F8FAFC"))
+    p.drawRoundedRect(QRectF(0.0, 0.0, float(pill_w), float(pill_h)), pill_h * 0.5, pill_h * 0.5)
+
+    # Blue circular badge + curved arrow
+    acc = qcolor_from_hex(cta.accent_color_hex, "#1D9BF0")
+    ix = float(pad_x) * 0.7
+    iy = (pill_h - icon_d) * 0.5
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(acc)
+    p.drawEllipse(QRectF(ix, iy, float(icon_d), float(icon_d)))
+
+    arrow_pen = QPen(QColor("#FFFFFF"), max(1.6, 2.4 * scale_w))
+    arrow_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    arrow_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(arrow_pen)
+    cx, cy = ix + icon_d * 0.5, iy + icon_d * 0.5
+    r_a = icon_d * 0.25
+    arrow_path = QPainterPath()
+    arrow_path.moveTo(cx - r_a, cy + r_a * 0.8)
+    arrow_path.quadTo(cx - r_a * 0.5, cy - r_a * 0.6, cx + r_a * 0.9, cy - r_a * 0.3)
+    p.drawPath(arrow_path)
+    p.drawLine(QPointF(cx + r_a * 0.25, cy - r_a * 0.9), QPointF(cx + r_a * 0.95, cy - r_a * 0.3))
+    p.drawLine(QPointF(cx + r_a * 0.25, cy + r_a * 0.3), QPointF(cx + r_a * 0.95, cy - r_a * 0.3))
+
+    # Label text
+    p.setFont(font)
+    p.setPen(qcolor_from_hex(cta.text_color_hex, "#0F172A"))
+    tx = ix + icon_d + int(round(9 * scale_w))
+    p.drawText(QRectF(tx, 0.0, float(tw + 8), float(pill_h)), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+
+    # Tiny pointer cursor icon overlapping bottom-right edge
+    cur_x = pill_w - int(round(18 * scale_w))
+    cur_y = pill_h - int(round(14 * scale_w))
+    cs = max(6.0, 12.0 * scale_w)
+    cursor_poly = QPolygonF(
+        [
+            QPointF(cur_x, cur_y),
+            QPointF(cur_x + cs * 0.95, cur_y + cs * 0.55),
+            QPointF(cur_x + cs * 0.45, cur_y + cs * 0.68),
+            QPointF(cur_x + cs * 0.30, cur_y + cs * 1.15),
+        ]
+    )
+    p.setPen(QPen(QColor("#0F172A"), max(1.0, 1.5 * scale_w)))
+    p.setBrush(QColor("#FFFFFF"))
+    p.drawPolygon(cursor_poly)
+    p.end()
+
+    x = max(12, min(canvas_w - w - 12, int(round(int(cta.pos_x) * max(0.45, float(canvas_w) / 1080.0))) - w // 2))
+    y = max(12, int(round(int(cta.pos_y) * max(0.45, float(canvas_w) / 1080.0))) - h // 2)
+    return img, x, y
+
+
+def resolve_share_cta_window(cta: ShareCtaConfig, total_dur: float) -> Optional[tuple[float, float]]:
+    if not cta.enabled or total_dur < 1.2:
+        return None
+    t0 = round(max(0.2, min(total_dur - 0.6, float(cta.trigger_ratio) * total_dur)), 3)
+    t1 = round(min(total_dur, t0 + float(cta.duration_sec)), 3)
+    return (t0, t1) if t1 > t0 + 0.2 else None
+
+
+def draw_share_cta_on_painter(
+    painter: QPainter,
+    cta: ShareCtaConfig,
+    canvas_w: int,
+    rel_t: float,
+    total_dur: float,
+) -> None:
+    """Draw animated 'Share' CTA pill on QPainter when active."""
+    win = resolve_share_cta_window(cta, total_dur)
+    if win is None:
+        return
+    t0, t1 = win
+    if rel_t < t0 or rel_t > t1:
+        return
+    card = render_share_cta_card_image(cta, canvas_w=canvas_w)
+    if card is None:
+        return
+    img, x, y = card
+    prog = max(0.0, min(1.0, (rel_t - t0) / 0.28))
+    ease = 1.0 - (1.0 - prog) ** 3
+    slide_off = (1.0 - ease) * 44.0
+    painter.save()
+    painter.setOpacity(min(1.0, prog * 1.4))
+    painter.drawImage(QPointF(float(x) - slide_off, float(y)), img)
     painter.restore()
 
 
@@ -1939,8 +2180,9 @@ def _render_base_canvas_qimage(
     active_top_crop: CropBoxConfig,
     active_bot_crop: CropBoxConfig,
     mode_override: Optional[str] = None,
+    active_mid_crop: Optional[CropBoxConfig] = None,
 ) -> QImage:
-    """Render video layout layers (`single_focus`, `blurred_frame`, `pip_facecam`, `split`) into RGBA8888 QImage."""
+    """Render video layout layers (`single_focus`, `blurred_frame`, `pip_facecam`, `split`, `three_speaker_split`)."""
     layout = config.layout
     mode = mode_override or layout.mode
 
@@ -2019,6 +2261,22 @@ def _render_base_canvas_qimage(
             p.drawPath(stroke_path)
             p.restore()
         p.end()
+        return _apply_canvas_zoom_qimage(canvas_img, config, rel_time_sec)
+
+    if mode == "three_speaker_split":
+        mid_crop = active_mid_crop or layout.mid_crop
+        h1, h2, h3 = compute_three_split_panel_heights(ch)
+        top_bgr = _crop_and_resize_bgr(source_frame_bgr, active_top_crop, cw, h1)
+        mid_bgr = _crop_and_resize_bgr(source_frame_bgr, mid_crop, cw, h2)
+        bot_bgr = _crop_and_resize_bgr(source_frame_bgr, active_bot_crop, cw, h3)
+        combined = np.vstack([top_bgr, mid_bgr, bot_bgr])
+        combined = _apply_climax_cv(combined, config, rel_time_sec, apply_zoom=False)
+        canvas_img = _bgr_to_qimage(combined).convertToFormat(QImage.Format.Format_RGBA8888)
+        if layout.divider.enabled and layout.divider.thickness_px > 0:
+            p = QPainter(canvas_img)
+            draw_divider_on_painter(p, cw, ch, float(h1) / float(ch), layout.divider)
+            draw_divider_on_painter(p, cw, ch, float(h1 + h2) / float(ch), layout.divider)
+            p.end()
         return _apply_canvas_zoom_qimage(canvas_img, config, rel_time_sec)
 
     # split_screen or multi_speaker_split
@@ -2112,6 +2370,7 @@ def render_preview_frame(
                 seg_a.top_crop,
                 seg_a.bottom_crop or layout.bottom_crop,
                 mode_override=m_a,
+                active_mid_crop=seg_a.mid_crop,
             )
             img_b = _render_base_canvas_qimage(
                 source_frame_bgr,
@@ -2122,15 +2381,18 @@ def render_preview_frame(
                 seg_b.top_crop,
                 seg_b.bottom_crop or layout.bottom_crop,
                 mode_override=m_b,
+                active_mid_crop=seg_b.mid_crop,
             )
             canvas_img = blend_transition_qimages(img_a, img_b, prog, tr_res.tr_type, tr_res.easing)
         else:
             active_top_crop, active_bot_crop = layout.resolve_crops_at_time(rel_time_sec)
             m_cur = None
+            mid_cur = None
             if layout.shot_crops:
                 for sc_seg in layout.shot_crops:
                     if sc_seg.t_start <= rel_time_sec < sc_seg.t_end:
                         m_cur = _resolve_shot_effective_mode(layout.mode, sc_seg.shot_mode, ir_cuts)
+                        mid_cur = sc_seg.mid_crop
                         break
             canvas_img = _render_base_canvas_qimage(
                 source_frame_bgr,
@@ -2141,6 +2403,7 @@ def render_preview_frame(
                 active_top_crop,
                 active_bot_crop,
                 mode_override=m_cur,
+                active_mid_crop=mid_cur,
             )
         painter = QPainter(canvas_img)
 
@@ -2154,6 +2417,8 @@ def render_preview_frame(
     for bubble in config.overlays.comment_bubbles:
         draw_comment_bubble_on_painter(painter, bubble, cw, ch, rel_time_sec)
     draw_watermark_on_painter(painter, config.overlays.watermark, cw, ch)
+    draw_source_credit_on_painter(painter, config.overlays.source_credit, cw)
+    draw_share_cta_on_painter(painter, config.overlays.share_cta, cw, rel_time_sec, eff_dur)
     src_w_eff = (
         int(source_frame_bgr.shape[1])
         if (source_frame_bgr is not None and source_frame_bgr.size > 0)
@@ -2345,7 +2610,11 @@ def _prepare_static_masks(
         if pip_border is not None:
             masks.pip_border_lbls = _register_png(pip_border, "rgba", "pip_b", pip_shots)
 
-    ang_shots = [i for i, m in enumerate(modes) if m not in ("single_focus", "blurred_frame", "pip_facecam")]
+    ang_shots = [
+        i
+        for i, m in enumerate(modes)
+        if m not in ("single_focus", "blurred_frame", "pip_facecam", "three_speaker_split")
+    ]
     if ang_shots:
         geom = compute_split_geometry(cw, ch, layout.split_ratio_top, layout.divider.angle_deg)
         if geom.is_angled:
@@ -2376,6 +2645,7 @@ def _emit_layout_for_stream(
     masks: _StaticMaskIndices,
     lines: list[str],
     mode_override: Optional[str] = None,
+    mid_crop: Optional[CropBoxConfig] = None,
 ) -> str:
     """Emit layout crop/composite filters from `in_lbl` into `out_lbl` (`yuv420p`, `setsar=1`)."""
     mode = mode_override or layout.mode
@@ -2463,6 +2733,40 @@ def _emit_layout_for_stream(
         else:
             lines.append(f"[{seg_prefix}_bg][{seg_prefix}_pip_a]overlay=x={px}:y={py}:shortest=0,format=yuv420p,setsar=1[{out_lbl}]")
         return f"pip_facecam ({layout.pip_shape} {layout.pip_position})"
+
+    if mode == "three_speaker_split":
+        eff_mid = mid_crop or layout.mid_crop
+        h1, h2, h3 = compute_three_split_panel_heights(ch)
+        tc_w, tc_h, tc_x, tc_y = compute_pixel_crop_rect(top_crop, src_w, src_h, cw, h1)
+        mc_w, mc_h, mc_x, mc_y = compute_pixel_crop_rect(eff_mid, src_w, src_h, cw, h2)
+        bc_w, bc_h, bc_x, bc_y = compute_pixel_crop_rect(bot_crop, src_w, src_h, cw, h3)
+
+        lines.extend(
+            [
+                f"[{in_lbl}]split=3[{seg_prefix}_t_in][{seg_prefix}_m_in][{seg_prefix}_b_in]",
+                f"[{seg_prefix}_t_in]crop={tc_w}:{tc_h}:{tc_x}:{tc_y},scale={cw}:{h1}:flags=lanczos,setsar=1[{seg_prefix}_top]",
+                f"[{seg_prefix}_m_in]crop={mc_w}:{mc_h}:{mc_x}:{mc_y},scale={cw}:{h2}:flags=lanczos,setsar=1[{seg_prefix}_mid]",
+                f"[{seg_prefix}_b_in]crop={bc_w}:{bc_h}:{bc_x}:{bc_y},scale={cw}:{h3}:flags=lanczos,setsar=1[{seg_prefix}_bot]",
+                f"[{seg_prefix}_top][{seg_prefix}_mid][{seg_prefix}_bot]vstack=inputs=3,setsar=1[{seg_prefix}_stacked3]",
+            ]
+        )
+        if layout.divider.enabled and layout.divider.thickness_px > 0:
+            th = int(layout.divider.thickness_px)
+            b_col = layout.divider.border_color_hex[:7]
+            m_col = layout.divider.color_hex[:7]
+            y1_b = max(0, h1 - (th + 4) // 2)
+            y1_m = max(0, h1 - th // 2)
+            y2_b = max(0, h1 + h2 - (th + 4) // 2)
+            y2_m = max(0, h1 + h2 - th // 2)
+            lines.append(
+                f"[{seg_prefix}_stacked3]drawbox=x=0:y={y1_b}:w={cw}:h={th + 4}:color={b_col}:t=fill,"
+                f"drawbox=x=0:y={y1_m}:w={cw}:h={th}:color={m_col}:t=fill,"
+                f"drawbox=x=0:y={y2_b}:w={cw}:h={th + 4}:color={b_col}:t=fill,"
+                f"drawbox=x=0:y={y2_m}:w={cw}:h={th}:color={m_col}:t=fill,format=yuv420p,setsar=1[{out_lbl}]"
+            )
+        else:
+            lines.append(f"[{seg_prefix}_stacked3]format=yuv420p,setsar=1[{out_lbl}]")
+        return "three_speaker_split"
 
     # split_screen or multi_speaker_split
     geom = compute_split_geometry(cw, ch, layout.split_ratio_top, layout.divider.angle_deg)
@@ -2607,6 +2911,7 @@ def compile_composer_ffmpeg_plan(
 
     if len(valid_shots) <= 1:
         active_top, active_bot = layout.resolve_crops_at_time(0.0)
+        single_mid = layout.shot_crops[0].mid_crop if layout.shot_crops else None
         summary = _emit_layout_for_stream(
             in_lbl=src_v,
             out_lbl="framed",
@@ -2624,6 +2929,7 @@ def compile_composer_ffmpeg_plan(
             masks=masks,
             lines=lines,
             mode_override=(shot_modes[0] if shot_modes[0] != layout.mode else None),
+            mid_crop=single_mid,
         )
     else:
         resolved_trs = resolve_shot_transitions(valid_shots, layout.transition)
@@ -2662,6 +2968,7 @@ def compile_composer_ffmpeg_plan(
                 masks=masks,
                 lines=lines,
                 mode_override=seg_mode_ov,
+                mid_crop=seg.mid_crop,
             )
 
             cur_seg_lbl = comp_lbl
@@ -2893,6 +3200,48 @@ def compile_composer_ffmpeg_plan(
         next_lbl = f"{prefix}_ov_wm"
         lines.append(f"[{cur_lbl}][{w_idx}:v]overlay=x={wx}:y={wy}[{next_lbl}]")
         cur_lbl = next_lbl
+
+    # Persistent Top Source Credit PNG overlay
+    sc_card = render_source_credit_card_image(config.overlays.source_credit, canvas_w=cw)
+    if sc_card is not None:
+        sc_img, scx, scy = sc_card
+        sc_png = work_dir / f"{prefix}_source_credit.png"
+        sc_img.save(str(sc_png), "PNG")
+        temp_assets.append(sc_png)
+        sc_idx = next_idx
+        next_idx += 1
+        extra_inputs.append((sc_png, False))
+        next_lbl = f"{prefix}_ov_sc"
+        lines.append(f"[{cur_lbl}][{sc_idx}:v]overlay=x={scx}:y={scy}[{next_lbl}]")
+        cur_lbl = next_lbl
+
+    # Animated 'Share' CTA Pill PNG overlay
+    cta_cfg = config.overlays.share_cta
+    cta_win = resolve_share_cta_window(cta_cfg, total_dur)
+    cta_card = render_share_cta_card_image(cta_cfg, canvas_w=cw) if cta_win is not None else None
+    if cta_card is not None and cta_win is not None:
+        c_img, cx_cta, cy_cta = cta_card
+        ct0, ct1 = cta_win
+        c_png = work_dir / f"{prefix}_share_cta.png"
+        c_img.save(str(c_png), "PNG")
+        temp_assets.append(c_png)
+        cta_in_idx = next_idx
+        next_idx += 1
+        extra_inputs.append((c_png, True))
+        cta_fade_lbl = f"{prefix}_cta_a"
+        lines.append(f"[{cta_in_idx}:v]format=rgba,fade=t=in:st={ct0:.3f}:d=0.20:alpha=1[{cta_fade_lbl}]")
+        next_lbl = f"{prefix}_ov_cta"
+        x_cta_expr = f"if(lt(t,{ct0 + 0.28:.3f}),{cx_cta}-pow(1-min(1,max(0,(t-{ct0:.3f})/0.28)),3)*44,{cx_cta})"
+        lines.append(
+            f"[{cur_lbl}][{cta_fade_lbl}]overlay=x='{x_cta_expr}':y={cy_cta}:shortest=1:"
+            f"enable='between(t,{ct0:.3f},{ct1:.3f})'[{next_lbl}]"
+        )
+        cur_lbl = next_lbl
+        if config.audio.contextual_sfx_enabled:
+            pop_p = resolve_transition_sfx_path("pop")
+            if pop_p is not None and not any(abs(ct0 - ev_t) < 0.8 for ev_t, _, _ in sfx_events):
+                sfx_events.append((ct0, pop_p, 0.55))
+                sfx_max_durations.append(0.8)
 
     # Bottom progress bar
     if climax.progress_bar_enabled:

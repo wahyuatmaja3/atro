@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Optional
 
-from atro.config import AppSettings
+from atro.config import AppSettings, get_app_base_dir
 from atro.core.composer_schema import ClipComposerConfig, ComposerSfxCue, TranscriptSegmentOverride
 from atro.core.logging_utils import JobLogger
 from atro.core.presets import (
@@ -36,6 +36,7 @@ from atro.core.subprocess_utils import JobCancelledError, run_subprocess_streami
 from atro.modules.cutter.backsound import (
     build_audio_filter_chain,
     pick_backsound_for_clip,
+    resolve_backsound_tracks,
     scan_backsound_tracks,
     select_backsound_track,
 )
@@ -55,7 +56,11 @@ from atro.modules.cutter.jump_cut import (
     trimmed_duration,
 )
 from atro.modules.cutter.sfx import list_all_sfx_names
-from atro.modules.analyzer.validator import build_heuristic_sfx_cues
+from atro.modules.analyzer.validator import (
+    _match_available_sfx_name,
+    build_heuristic_sfx_cues,
+    extract_profanity_censor_events,
+)
 from atro.modules.cutter.opening_narrator import resolve_tts_prosody, synthesize_opening_voiceover
 from atro.modules.cutter.subtitle_burner import generate_clip_ass_file
 from atro.modules.cutter.viral_effects import build_viral_video_overlay_filters
@@ -138,6 +143,9 @@ def apply_initial_style_overrides(
     if not overrides:
         return cfg
 
+    tpl_recipe: Optional[str] = None
+    tpl_primary_hex: Optional[str] = None
+    tpl_uppercase: Optional[bool] = None
     if overrides.get("ready_template_id"):
         tpl_cfg = build_ready_template_config(
             template_id=str(overrides["ready_template_id"]),
@@ -157,10 +165,21 @@ def apply_initial_style_overrides(
         cfg.subtitles = tpl_cfg.subtitles
         cfg.overlays = tpl_cfg.overlays
         cfg.audio.contextual_sfx_enabled = tpl_cfg.audio.contextual_sfx_enabled
+        cfg.audio.censor_profanity_enabled = tpl_cfg.audio.censor_profanity_enabled
+        tpl_recipe = tpl_cfg.subtitles.caption_recipe
+        tpl_primary_hex = tpl_cfg.subtitles.primary_color_hex
+        tpl_uppercase = tpl_cfg.subtitles.uppercase
 
     if overrides.get("layout_mode"):
         lm = str(overrides["layout_mode"])
-        if lm in ("single_focus", "split_screen", "blurred_frame", "multi_speaker_split", "pip_facecam"):
+        if lm in (
+            "single_focus",
+            "split_screen",
+            "blurred_frame",
+            "multi_speaker_split",
+            "three_speaker_split",
+            "pip_facecam",
+        ):
             cfg.layout.mode = lm  # type: ignore[assignment]
 
     if "pip_shape" in overrides and overrides["pip_shape"] in ("circle", "rounded_rect"):
@@ -199,7 +218,23 @@ def apply_initial_style_overrides(
         cfg.layout.divider.color_hex = str(overrides["divider_color_hex"])
 
     if overrides.get("caption_recipe"):
-        apply_caption_recipe(cfg, str(overrides["caption_recipe"]))
+        req_rec = str(overrides["caption_recipe"])
+        apply_caption_recipe(cfg, req_rec)
+        # Preserve template's explicit primary color / uppercase styling when recipe itself wasn't switched
+        if tpl_recipe is not None and req_rec == tpl_recipe:
+            if tpl_primary_hex:
+                cfg.subtitles.primary_color_hex = tpl_primary_hex
+            if tpl_uppercase is not None:
+                cfg.subtitles.uppercase = tpl_uppercase
+
+    if overrides.get("subtitle_primary_color_hex"):
+        cfg.subtitles.primary_color_hex = str(overrides["subtitle_primary_color_hex"])
+
+    if "subtitle_uppercase" in overrides and overrides["subtitle_uppercase"] is not None:
+        cfg.subtitles.uppercase = bool(overrides["subtitle_uppercase"])
+
+    if "adaptive_split_anchor" in overrides and overrides["adaptive_split_anchor"] is not None:
+        cfg.subtitles.adaptive_split_anchor = bool(overrides["adaptive_split_anchor"])
 
     if "caption_bg_mode" in overrides and overrides["caption_bg_mode"] in (
         "none",
@@ -283,6 +318,27 @@ def apply_initial_style_overrides(
     if "contextual_sfx_enabled" in overrides and overrides["contextual_sfx_enabled"] is not None:
         cfg.audio.contextual_sfx_enabled = bool(overrides["contextual_sfx_enabled"])
 
+    if "censor_profanity_enabled" in overrides and overrides["censor_profanity_enabled"] is not None:
+        cfg.audio.censor_profanity_enabled = bool(overrides["censor_profanity_enabled"])
+
+    if overrides.get("min_shot_sec") is not None:
+        cfg.layout.min_shot_sec = max(0.30, min(5.0, float(overrides["min_shot_sec"])))
+
+    if "source_credit_enabled" in overrides and overrides["source_credit_enabled"] is not None:
+        cfg.overlays.source_credit.enabled = bool(overrides["source_credit_enabled"])
+
+    if overrides.get("source_credit_text") is not None:
+        cfg.overlays.source_credit.text = str(overrides["source_credit_text"])
+
+    if "share_cta_enabled" in overrides and overrides["share_cta_enabled"] is not None:
+        cfg.overlays.share_cta.enabled = bool(overrides["share_cta_enabled"])
+
+    if "watermark_enabled" in overrides and overrides["watermark_enabled"] is not None:
+        cfg.overlays.watermark.enabled = bool(overrides["watermark_enabled"])
+
+    if "watermark_circle_crop" in overrides and overrides["watermark_circle_crop"] is not None:
+        cfg.overlays.watermark.circle_crop = bool(overrides["watermark_circle_crop"])
+
     if "vignette_enabled" in overrides and overrides["vignette_enabled"] is not None:
         cfg.overlays.climax_effects.vignette_enabled = bool(overrides["vignette_enabled"])
 
@@ -353,6 +409,7 @@ def apply_style_template_from_config(
     target_cfg.timing.silence_max_gap_sec = style_source.timing.silence_max_gap_sec
     target_cfg.timing.silence_remove_fillers = style_source.timing.silence_remove_fillers
     target_cfg.audio.contextual_sfx_enabled = style_source.audio.contextual_sfx_enabled
+    target_cfg.audio.censor_profanity_enabled = style_source.audio.censor_profanity_enabled
 
     target_cfg.layout = style_source.layout.model_copy(deep=True)
     if reset_auto_face and target_cfg.layout.framing_tracking_mode == "auto_face":
@@ -362,6 +419,8 @@ def apply_style_template_from_config(
 
     target_cfg.subtitles = style_source.subtitles.model_copy(deep=True)
     target_cfg.overlays.watermark = style_source.overlays.watermark.model_copy(deep=True)
+    target_cfg.overlays.source_credit = style_source.overlays.source_credit.model_copy(deep=True)
+    target_cfg.overlays.share_cta = style_source.overlays.share_cta.model_copy(deep=True)
     target_cfg.overlays.climax_effects = style_source.overlays.climax_effects.model_copy(deep=True)
     if target_cfg.overlays.climax_effects.topic_header_enabled:
         target_cfg.overlays.climax_effects.topic_header_text = target_cfg.clip_title[:42].upper()
@@ -738,7 +797,9 @@ class CutterService:
 
         tracks: list[Path] = []
         if request.enable_backsound and settings is not None:
-            tracks = scan_backsound_tracks(settings.backsound_dir)
+            default_bgm_dir = (get_app_base_dir() / "backsound").resolve()
+            allow_builtin = settings.backsound_dir.resolve() == default_bgm_dir
+            tracks = resolve_backsound_tracks(settings.backsound_dir, allow_builtin_fallback=allow_builtin)
             if tracks:
                 logger.info(
                     "cutter",
@@ -806,8 +867,8 @@ class CutterService:
                 clip_win_start = max(0.0, clip.start_time - request.padding_sec)
                 clip_win_end = clip.end_time + request.padding_sec
                 raw_cues = list(getattr(clip, "sfx_cues", None) or [])
+                avail_sfx = list_all_sfx_names()
                 if comp_cfg.audio.contextual_sfx_enabled and not raw_cues and transcript_segments:
-                    avail_sfx = list_all_sfx_names()
                     raw_cues = build_heuristic_sfx_cues(
                         transcript_segments,
                         clip_win_start,
@@ -815,7 +876,7 @@ class CutterService:
                         avail_sfx,
                         edit_format=request.edit_format,
                     )
-                comp_cfg.audio.sfx_cues = [
+                cues_list = [
                     ComposerSfxCue(
                         time_sec=max(0.0, round(c.t_sec - clip_win_start, 3)),
                         sfx_name=c.sfx_name,
@@ -825,6 +886,23 @@ class CutterService:
                     for c in raw_cues
                     if c.t_sec >= clip_win_start
                 ]
+                if comp_cfg.audio.censor_profanity_enabled and transcript_segments:
+                    censor_name = _match_available_sfx_name("Censor", avail_sfx)
+                    if censor_name:
+                        for c_rs, _c_re in extract_profanity_censor_events(
+                            transcript_segments, clip_win_start, clip_win_end
+                        ):
+                            if not any(abs(c_rs - ex.time_sec) < 0.8 and ex.sfx_name.lower() == censor_name.lower() for ex in cues_list):
+                                cues_list.append(
+                                    ComposerSfxCue(
+                                        time_sec=c_rs,
+                                        sfx_name=censor_name,
+                                        volume=0.74,
+                                        reason="Sensor kata kasar",
+                                    )
+                                )
+                        cues_list.sort(key=lambda c: c.time_sec)
+                comp_cfg.audio.sfx_cues = cues_list
                 rendered_item = await self.render_clip_with_composer_config(
                     job_id=job_id,
                     download=download,
@@ -1126,6 +1204,13 @@ class CutterService:
             return None
 
         new_dur = trimmed_duration(ranges)
+        orig_dur = padded_end - padded_start
+        if orig_dur >= 12.0 and new_dur < orig_dur * 0.35:
+            logger.info(
+                "cutter",
+                f"[#{idx:02d}] Jump-cut dilewati: terlalu banyak momen non-verbal yang terpotong ({orig_dur:.1f}s -> {new_dur:.1f}s).",
+            )
+            return None
         trim_path = clips_dir / f"_cmp_{idx:02d}_jumpcut.mp4"
         script_path = clips_dir / f"_cmp_{idx:02d}_jumpcut_filter.txt"
         cmd, script = build_trim_ffmpeg_command(
@@ -1271,15 +1356,15 @@ class CutterService:
                 padded_start, padded_end = 0.0, config.timing.end_time
                 main_dur = max(0.5, round(padded_end - padded_start, 3))
 
-        # Auto-populate contextual SFX if template enabled it without preset cues yet
+        # Auto-populate contextual SFX & censor cues when template enabled without preset cues yet
+        avail_sfx = list_all_sfx_names() if (config.audio.contextual_sfx_enabled or config.audio.censor_profanity_enabled) else []
         if config.audio.contextual_sfx_enabled and not config.audio.sfx_cues and transcript_segments:
-            avail_sfx = list_all_sfx_names()
             inferred_fmt = (
                 "game"
                 if (
                     "gaming" in (config.preset_id or "").lower()
                     or config.layout.mode in ("pip_facecam", "split_screen")
-                    or config.layout.interactive_reaction_cuts
+                    or (config.layout.interactive_reaction_cuts and "podcast" not in (config.preset_id or "").lower())
                 )
                 else "podcast"
             )
@@ -1301,6 +1386,34 @@ class CutterService:
                     for c in heur
                     if c.t_sec >= padded_start
                 ]
+
+        mute_spans: list[tuple[float, float]] = []
+        if config.audio.censor_profanity_enabled and transcript_segments:
+            mute_spans = extract_profanity_censor_events(transcript_segments, padded_start, padded_end)
+            censor_name = _match_available_sfx_name("Censor", avail_sfx) if avail_sfx else None
+            if censor_name and mute_spans:
+                for ms, _me in mute_spans:
+                    if not any(abs(ms - ex.time_sec) < 0.8 and ex.sfx_name.lower() == censor_name.lower() for ex in config.audio.sfx_cues):
+                        config.audio.sfx_cues.append(
+                            ComposerSfxCue(time_sec=ms, sfx_name=censor_name, volume=0.74, reason="Sensor kata kasar")
+                        )
+                config.audio.sfx_cues.sort(key=lambda c: c.time_sec)
+
+        # Auto-populate source attribution & watermark text from download channel when blank
+        chan = (download.channel or "").strip()
+        if config.overlays.source_credit.enabled and not config.overlays.source_credit.text.strip():
+            if chan and chan.lower() != "local file":
+                config.overlays.source_credit.text = chan.upper() if chan.upper().startswith("YT") else f"YT {chan.upper()}"
+            else:
+                config.overlays.source_credit.text = "PODCAST HIGHLIGHT"
+        if (
+            config.overlays.watermark.enabled
+            and not config.overlays.watermark.logo_path
+            and config.overlays.watermark.text.strip() in ("", "@ATRO")
+            and chan
+            and chan.lower() != "local file"
+        ):
+            config.overlays.watermark.text = chan[:18]
 
         # Auto-detect face & camera-angle crops when requested and not yet populated
         if (
@@ -1385,7 +1498,13 @@ class CutterService:
                 if bgm_dir_str
                 else (settings.backsound_dir if settings is not None else None)
             )
-            tracks = scan_backsound_tracks(bgm_dir) if config.audio.backsound_enabled else []
+            default_bgm_dir = (get_app_base_dir() / "backsound").resolve()
+            allow_builtin = bgm_dir is None or bgm_dir.resolve() == default_bgm_dir
+            tracks = (
+                resolve_backsound_tracks(bgm_dir, allow_builtin_fallback=allow_builtin)
+                if config.audio.backsound_enabled
+                else []
+            )
             bgm_track = (
                 select_backsound_track(
                     tracks=tracks,
@@ -1434,6 +1553,7 @@ class CutterService:
                 bgm_input_idx=bgm_input_idx,
                 enable_loudnorm=config.audio.vocal_loudnorm,
                 transition_sfx_events=sfx_chain_events,
+                mute_source_spans=mute_spans,
             )
 
             filter_script_text = ";\n".join(plan.filter_lines + audio_lines)

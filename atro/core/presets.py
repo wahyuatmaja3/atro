@@ -711,6 +711,8 @@ def build_ready_template_config(
         lay.transition.sfx = meta["transition_sfx"]
     if meta.get("interactive_reaction_cuts") is not None:
         lay.interactive_reaction_cuts = bool(meta["interactive_reaction_cuts"])
+    if meta.get("min_shot_sec") is not None:
+        lay.min_shot_sec = max(0.30, min(5.0, float(meta["min_shot_sec"])))
 
     apply_caption_recipe(cfg, str(meta["caption_recipe"]))
     if meta.get("caption_bg_mode") in ("none", "active_word_pill", "full_line_box"):
@@ -723,8 +725,12 @@ def build_ready_template_config(
         cfg.subtitles.dual_keyword_enabled = bool(meta["dual_keyword_enabled"])
     if "font_family" in meta and meta["font_family"]:
         cfg.subtitles.font_family = str(meta["font_family"])
+    if "subtitle_primary_color_hex" in meta and meta["subtitle_primary_color_hex"]:
+        cfg.subtitles.primary_color_hex = str(meta["subtitle_primary_color_hex"])
     if "highlight_color_hex" in meta:
         cfg.subtitles.highlight_color_hex = str(meta["highlight_color_hex"])
+    if meta.get("subtitle_uppercase") is not None:
+        cfg.subtitles.uppercase = bool(meta["subtitle_uppercase"])
     if "secondary_keyword_color_hex" in meta:
         cfg.subtitles.secondary_keyword_color_hex = str(meta["secondary_keyword_color_hex"])
     if "active_word_bg_hex" in meta:
@@ -732,6 +738,8 @@ def build_ready_template_config(
     if meta.get("active_word_scale") is not None:
         cfg.subtitles.active_word_scale = max(1.0, min(1.80, float(meta["active_word_scale"])))
     cfg.subtitles.placement_preset = meta["placement_preset"]
+    if meta.get("adaptive_split_anchor") is not None:
+        cfg.subtitles.adaptive_split_anchor = bool(meta["adaptive_split_anchor"])
     cfg.sync_subtitle_anchor()
 
     ov = cfg.overlays
@@ -775,6 +783,20 @@ def build_ready_template_config(
         cfg.timing.silence_max_gap_sec = max(0.10, min(2.0, float(meta["silence_max_gap_sec"])))
     if meta.get("contextual_sfx_enabled") is not None:
         cfg.audio.contextual_sfx_enabled = bool(meta["contextual_sfx_enabled"])
+    if meta.get("censor_profanity_enabled") is not None:
+        cfg.audio.censor_profanity_enabled = bool(meta["censor_profanity_enabled"])
+    if meta.get("source_credit_enabled") is not None:
+        ov.source_credit.enabled = bool(meta["source_credit_enabled"])
+    if meta.get("source_credit_prefix") is not None:
+        ov.source_credit.prefix = str(meta["source_credit_prefix"])
+    if meta.get("share_cta_enabled") is not None:
+        ov.share_cta.enabled = bool(meta["share_cta_enabled"])
+    if meta.get("watermark_enabled") is not None:
+        ov.watermark.enabled = bool(meta["watermark_enabled"])
+        if ov.watermark.enabled:
+            ov.watermark.position = "top_left"
+    if meta.get("watermark_circle_crop") is not None:
+        ov.watermark.circle_crop = bool(meta["watermark_circle_crop"])
     if "progress_bar_color_hex" in meta:
         cl.progress_bar_color_hex = str(meta["progress_bar_color_hex"])
     topic_on = bool(meta.get("topic_header_enabled", False))

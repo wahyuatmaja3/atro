@@ -392,11 +392,12 @@ def plan_podcast_shots_from_observations(
     spk_to_face, spk_conf = correlate_speakers_and_faces(samples, diar_segments)
     face_to_spk = {v: k for k, v in spk_to_face.items()}
 
-    min_shot = max(0.8, min(3.0, float(layout.min_shot_sec or 1.2)))
+    min_shot = max(0.40, min(3.0, float(layout.min_shot_sec or 1.2)))
+    fast_cuts = min_shot <= 0.70
     n = len(samples)
 
     # Frame-by-frame desired target choice
-    # tuple: (target_face_id, speaker_id, reason, shot_mode, top_crop, bot_crop, score_map)
+    # tuple: (target_face_id, speaker_id, reason, shot_mode, conf, score_map)
     desired: list[tuple[Optional[str], Optional[str], ShotReason, str, float, dict[str, float]]] = []
 
     for i, s in enumerate(samples):
@@ -405,6 +406,14 @@ def plan_podcast_shots_from_observations(
         dom_spk = max(spks_now.items(), key=lambda kv: kv[1])[0] if spks_now else None
         spks_recent = active_speakers_in_range(diar_segments, s.abs_t - 0.85, s.abs_t + 0.85)
         hint = _active_hint_at(hints, s.abs_t)
+
+        if eff_mode == "three_speaker_split":
+            if len(s.faces) >= 3:
+                desired.append(("__SPLIT3__", dom_spk, "group", "three_speaker_split", 0.92, mouth_map))
+                continue
+            if len(s.faces) >= 2:
+                desired.append(("__SPLIT2__", dom_spk, "group", "multi_speaker_split", 0.88, mouth_map))
+                continue
 
         if eff_mode == "multi_speaker_split" and len(s.faces) >= 2:
             desired.append((s.faces[0].face_id, dom_spk, "speaker_match", "multi_speaker_split", 0.9, mouth_map))
@@ -425,6 +434,27 @@ def plan_podcast_shots_from_observations(
                 sc += 1.4
             sc += 0.35 * f.box.conf + 1.2 * min(0.15, f.box.w * f.box.h)
             f_scores[f.face_id] = sc
+
+        # Dynamic hybrid reaction/group split insert (2-panel or 3-panel) for interactive podcasts
+        if (
+            getattr(layout, "interactive_reaction_cuts", False)
+            and eff_mode == "single_focus"
+            and not layout.pinned_speaker_id
+            and len(s.faces) >= 2
+        ):
+            multi_spk_active = sum(1 for v in spks_recent.values() if v >= 0.25) >= 2
+            multi_motion_active = sum(1 for v in mouth_map.values() if v >= 0.35) >= 2
+            is_group_or_react = (
+                (hint is not None and hint.role in ("group", "reaction"))
+                or multi_spk_active
+                or multi_motion_active
+            )
+            if is_group_or_react:
+                if len(s.faces) >= 3:
+                    desired.append(("__SPLIT3__", dom_spk, "group", "three_speaker_split", 0.88, f_scores))
+                    continue
+                desired.append(("__SPLIT2__", dom_spk, "group", "multi_speaker_split", 0.86, f_scores))
+                continue
 
         # Reaction cutaway decision (explicit POI hint takes priority over crosstalk)
         if (
@@ -479,6 +509,9 @@ def plan_podcast_shots_from_observations(
         conf_sum: float = 0.0
         conf_cnt: int = 0
 
+    hold_req = max(0.24, min(0.55, min_shot * 0.62)) if fast_cuts else 0.55
+    hold_done = hold_req + 0.03
+
     def _challenger_holds(start_i: int, cand_fid: Optional[str]) -> bool:
         if cand_fid is None:
             return False
@@ -489,11 +522,11 @@ def plan_podcast_shots_from_observations(
                 break
             dt = samples[k].rel_t - t0
             if desired[k][0] != cand_fid:
-                return dt >= 0.55
-            if dt >= 0.58:
+                return dt >= hold_req
+            if dt >= hold_done:
                 hold_ok = True
                 break
-        return hold_ok or (samples[-1].rel_t - t0 >= 0.55)
+        return hold_ok or (samples[-1].rel_t - t0 >= hold_req)
 
     runs: list[_Run] = []
     cur_fid, cur_spk, cur_reason, cur_smode, cur_conf, _ = desired[0]
@@ -516,7 +549,11 @@ def plan_podcast_shots_from_observations(
         s = samples[i]
         cand_fid, cand_spk, cand_reason, cand_smode, cand_conf, f_scores = desired[i]
         shot_elapsed = s.rel_t - cur_run.t_start
-        cur_visible = (cur_fid == "__GROUP__" and len(s.faces) >= 2) or any(f.face_id == cur_fid for f in s.faces)
+        cur_visible = (
+            (cur_fid in ("__GROUP__", "__SPLIT2__") and len(s.faces) >= 2)
+            or (cur_fid == "__SPLIT3__" and len(s.faces) >= 3)
+            or any(f.face_id == cur_fid for f in s.faces)
+        )
 
         if cur_visible or cur_fid is None:
             lost_since_t = None
@@ -524,10 +561,11 @@ def plan_podcast_shots_from_observations(
             lost_since_t = s.rel_t
 
         switch = False
+        cut_min_elapsed = max(0.25, min(0.55, min_shot * 0.65)) if fast_cuts else 0.55
         # 1) Camera angle cut handling
         if s.is_cut:
             # If cut moved us to a camera angle showing same person -> cut boundary (new crop coords) or switch to visible person
-            if not cur_visible or (cand_fid != cur_fid and shot_elapsed >= 0.55):
+            if not cur_visible or (cand_fid != cur_fid and shot_elapsed >= cut_min_elapsed):
                 switch = True
             elif cand_fid == cur_fid:
                 # Same speaker across camera angle cut: open a clean new segment at new frame position!
@@ -537,10 +575,18 @@ def plan_podcast_shots_from_observations(
             switch = True
         # 3) Normal conversational switch inside same shot
         elif cand_fid != cur_fid and cand_fid is not None:
-            min_need = min_shot if cand_reason != "reaction" else max(0.85, min_shot * 0.75)
+            min_need = min_shot if cand_reason != "reaction" else max(0.42 if fast_cuts else 0.85, min_shot * 0.75)
             cur_sc = f_scores.get(cur_fid or "", 0.0)
             cand_sc = f_scores.get(cand_fid, 0.0)
-            strong_ratio = (cand_reason in ("reaction", "group")) or (cand_sc >= max(1.0, cur_sc * 1.25))
+            is_split_toggle = cand_smode in ("multi_speaker_split", "three_speaker_split") or cur_smode in (
+                "multi_speaker_split",
+                "three_speaker_split",
+            )
+            strong_ratio = (
+                (cand_reason in ("reaction", "group"))
+                or is_split_toggle
+                or (cand_sc >= max(1.0, cur_sc * 1.25))
+            )
             if (shot_elapsed >= min_need or (cand_reason == "reaction" and shot_elapsed >= 0.25)) and (
                 not cur_visible or (strong_ratio and _challenger_holds(i, cand_fid))
             ):
@@ -579,14 +625,16 @@ def plan_podcast_shots_from_observations(
     cur_run.t_end = round(duration, 3)
     runs.append(cur_run)
 
-    # Merge ultra-short runs (< 0.8s unless forced at cut, keep at least 2 angles if clip >= 2s)
+    # Merge ultra-short runs (< min_keep_dur unless forced at cut, keep fast reaction interjections)
+    min_keep_dur = max(0.35, min(0.75, min_shot * 0.80)) if fast_cuts else 0.75
+    max_runs_cap = 45 if fast_cuts else 28
     merged: list[_Run] = []
     for r in runs:
         dur_r = r.t_end - r.t_start
-        if merged and dur_r < 0.75:
+        if merged and dur_r < min_keep_dur:
             prev_r = merged[-1]
             # Preserve distinct camera cuts if no identical angle overlap
-            if samples[r.samples_idx[0]].is_cut and dur_r >= 0.45 and len(runs) <= 12:
+            if samples[r.samples_idx[0]].is_cut and dur_r >= (0.32 if fast_cuts else 0.45) and len(runs) <= max_runs_cap:
                 merged.append(r)
             else:
                 prev_r.t_end = r.t_end
@@ -596,12 +644,12 @@ def plan_podcast_shots_from_observations(
         else:
             merged.append(r)
 
-    if len(merged) >= 2 and (merged[0].t_end - merged[0].t_start) < 0.70:
+    if len(merged) >= 2 and (merged[0].t_end - merged[0].t_start) < (0.35 if fast_cuts else 0.70):
         merged[1].t_start = 0.0
         merged[1].samples_idx = merged[0].samples_idx + merged[1].samples_idx
         merged.pop(0)
 
-    while len(merged) > 28:
+    while len(merged) > max_runs_cap:
         shortest_i = min(range(len(merged)), key=lambda idx: merged[idx].t_end - merged[idx].t_start)
         if shortest_i > 0:
             merged[shortest_i - 1].t_end = merged[shortest_i].t_end
@@ -614,6 +662,7 @@ def plan_podcast_shots_from_observations(
     # Materialize ShotCropSegments with smoothed EMA center per shot
     segments: list[ShotCropSegment] = []
     last_good_top: CropBoxConfig = CropBoxConfig(auto_detect=True, x=0.33, y=0.0, w=0.34, h=1.0, label="Subjek")
+    last_good_mid: CropBoxConfig = CropBoxConfig(auto_detect=True, x=0.33, y=0.05, w=0.34, h=0.90, label="Panel Tengah")
     last_good_bot: CropBoxConfig = CropBoxConfig(auto_detect=True, x=0.20, y=0.0, w=0.60, h=1.0, label="Panel Bawah")
 
     for r_idx, r in enumerate(merged, start=1):
@@ -621,6 +670,44 @@ def plan_podcast_shots_from_observations(
         lbl_base = layout.speaker_aliases.get(r.spk_id or "", r.spk_id or f"Speaker #{r_idx}")
         conf_avg = round(r.conf_sum / max(1, r.conf_cnt), 3)
         run_speaker_faces = _collect_run_speaker_faces(run_samples, face_to_spk, r.target_fid, r.spk_id)
+
+        if r.shot_mode == "three_speaker_split":
+            triplets = [
+                sorted(s.faces, key=lambda f: f.box.cx)[:3]
+                for s in run_samples
+                if len(s.faces) >= 3
+            ]
+            if triplets:
+                c0x = float(np.median([t[0].box.cx for t in triplets]))
+                c0y = float(np.median([t[0].box.cy for t in triplets]))
+                c1x = float(np.median([t[1].box.cx for t in triplets]))
+                c1y = float(np.median([t[1].box.cy for t in triplets]))
+                c2x = float(np.median([t[2].box.cx for t in triplets]))
+                c2y = float(np.median([t[2].box.cy for t in triplets]))
+                top_crop = _make_single_crop(c0x, c0y, w=0.32, h=0.62, label="Speaker Atas (Kiri)")
+                mid_crop = _make_single_crop(c1x, c1y, w=0.32, h=0.62, label="Speaker Tengah")
+                bot_crop = _make_single_crop(c2x, c2y, w=0.32, h=0.62, label="Speaker Bawah (Kanan)")
+                last_good_top, last_good_mid, last_good_bot = top_crop, mid_crop, bot_crop
+            else:
+                top_crop = last_good_top.model_copy(deep=True)
+                mid_crop = last_good_mid.model_copy(deep=True)
+                bot_crop = last_good_bot.model_copy(deep=True)
+            segments.append(
+                ShotCropSegment(
+                    t_start=round(r.t_start, 3),
+                    t_end=round(r.t_end, 3),
+                    top_crop=top_crop,
+                    mid_crop=mid_crop,
+                    bottom_crop=bot_crop,
+                    shot_mode="three_speaker_split",
+                    speaker_id=r.spk_id,
+                    face_id=None,
+                    reason=r.reason,
+                    confidence=conf_avg,
+                    speaker_faces=run_speaker_faces,
+                )
+            )
+            continue
 
         if r.shot_mode == "multi_speaker_split":
             pairs = [
@@ -646,7 +733,7 @@ def plan_podcast_shots_from_observations(
                     bottom_crop=bot_crop,
                     shot_mode="multi_speaker_split",
                     speaker_id=r.spk_id,
-                    face_id=r.target_fid,
+                    face_id=None if r.target_fid in ("__SPLIT2__", "__SPLIT3__") else r.target_fid,
                     reason=r.reason,
                     confidence=conf_avg,
                     speaker_faces=run_speaker_faces,

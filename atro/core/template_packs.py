@@ -50,6 +50,58 @@ _SEED_TEMPLATE_SPECS: list[dict[str, Any]] = [
         "font_family": "Arial Black",
     },
     {
+        "id": "podcast_clipper_interaktif",
+        "category": "Podcast",
+        "title": "Podcast Clipper Interaktif (Viral Shorts)",
+        "badge": "Split Dinamis • SFX Rapat • Pop Kuning",
+        "description": "Gaya clipper podcast viral Indonesia: cut cepat hard-cut, split 2/3 panel otomatis saat reaksi, zoom punch halus, BGM/SFX rapat + bleep sensor & subtitle ALL CAPS kuning-putih.",
+        "base_preset": "podcast",
+        "job_edit_format": "podcast",
+        "layout_mode": "single_focus",
+        "divider_enabled": False,
+        "caption_recipe": "clipper_pop_kuning",
+        "caption_bg_mode": "none",
+        "max_words_per_line": 4,
+        "auto_emoji_enabled": False,
+        "dual_keyword_enabled": False,
+        "placement_preset": "bottom_safe",
+        "adaptive_split_anchor": True,
+        "hook_enabled": False,
+        "opening_tts_enabled": False,
+        "vignette_enabled": False,
+        "topic_header_enabled": False,
+        "zoom_punch_enabled": True,
+        "zoom_punch_start_sec": 1.4,
+        "zoom_punch_duration_sec": 1.15,
+        "zoom_punch_factor": 1.20,
+        "zoom_punch_repeat_sec": 5.2,
+        "zoom_curve": "smooth_in_out",
+        "zoom_sync_sfx": True,
+        "zoom_target": "facecam",
+        "interactive_reaction_cuts": True,
+        "silence_trim_enabled": True,
+        "silence_max_gap_sec": 0.28,
+        "contextual_sfx_enabled": True,
+        "censor_profanity_enabled": True,
+        "min_shot_sec": 0.45,
+        "font_family": "Impact",
+        "subtitle_primary_color_hex": "#FDD700",
+        "highlight_color_hex": "#FFFFFF",
+        "active_word_scale": 1.32,
+        "subtitle_uppercase": True,
+        "progress_bar_color_hex": "#FDD700",
+        "source_credit_enabled": True,
+        "source_credit_prefix": "TONTON SELENGKAPNYA DI",
+        "share_cta_enabled": True,
+        "watermark_enabled": True,
+        "watermark_circle_crop": True,
+        "focus_strategy": "auto_topic",
+        "group_mode": "grid",
+        "transition_mode": "fixed",
+        "transition_type": "none",
+        "transition_sfx": "none",
+    },
+    {
         "id": "mrbeast_energetic",
         "category": "Podcast",
         "title": "MrBeast Pill Energetik",
@@ -731,6 +783,58 @@ _SEED_TEMPLATE_SPECS: list[dict[str, Any]] = [
         "font_family": "Arial Black",
     },
     {
+        "id": "podcast_clipper_interaktif",
+        "category": "Podcast",
+        "title": "Podcast Clipper Interaktif (Viral Shorts)",
+        "badge": "Split Dinamis • SFX Rapat • Pop Kuning",
+        "description": "Gaya clipper podcast viral Indonesia: cut cepat hard-cut, split 2/3 panel otomatis saat reaksi, zoom punch halus, BGM/SFX rapat + bleep sensor & subtitle ALL CAPS kuning-putih.",
+        "base_preset": "podcast",
+        "job_edit_format": "podcast",
+        "layout_mode": "single_focus",
+        "divider_enabled": False,
+        "caption_recipe": "clipper_pop_kuning",
+        "caption_bg_mode": "none",
+        "max_words_per_line": 4,
+        "auto_emoji_enabled": False,
+        "dual_keyword_enabled": False,
+        "placement_preset": "bottom_safe",
+        "adaptive_split_anchor": True,
+        "hook_enabled": False,
+        "opening_tts_enabled": False,
+        "vignette_enabled": False,
+        "topic_header_enabled": False,
+        "zoom_punch_enabled": True,
+        "zoom_punch_start_sec": 1.4,
+        "zoom_punch_duration_sec": 1.15,
+        "zoom_punch_factor": 1.20,
+        "zoom_punch_repeat_sec": 5.2,
+        "zoom_curve": "smooth_in_out",
+        "zoom_sync_sfx": True,
+        "zoom_target": "facecam",
+        "interactive_reaction_cuts": True,
+        "silence_trim_enabled": True,
+        "silence_max_gap_sec": 0.28,
+        "contextual_sfx_enabled": True,
+        "censor_profanity_enabled": True,
+        "min_shot_sec": 0.45,
+        "font_family": "Impact",
+        "subtitle_primary_color_hex": "#FDD700",
+        "highlight_color_hex": "#FFFFFF",
+        "active_word_scale": 1.32,
+        "subtitle_uppercase": True,
+        "progress_bar_color_hex": "#FDD700",
+        "source_credit_enabled": True,
+        "source_credit_prefix": "TONTON SELENGKAPNYA DI",
+        "share_cta_enabled": True,
+        "watermark_enabled": True,
+        "watermark_circle_crop": True,
+        "focus_strategy": "auto_topic",
+        "group_mode": "grid",
+        "transition_mode": "fixed",
+        "transition_type": "none",
+        "transition_sfx": "none",
+    },
+    {
         "id": "pip_facecam_kotak",
         "category": "Berita",
         "title": "React / Tutorial + PiP Kotak Neon",
@@ -753,6 +857,58 @@ _SEED_TEMPLATE_SPECS: list[dict[str, Any]] = [
         "topic_header_enabled": False,
         "zoom_punch_enabled": False,
         "font_family": "Arial Black",
+    },
+    {
+        "id": "podcast_clipper_interaktif",
+        "category": "Podcast",
+        "title": "Podcast Clipper Interaktif (Viral Shorts)",
+        "badge": "Split Dinamis • SFX Rapat • Pop Kuning",
+        "description": "Gaya clipper podcast viral Indonesia: cut cepat hard-cut, split 2/3 panel otomatis saat reaksi, zoom punch halus, BGM/SFX rapat + bleep sensor & subtitle ALL CAPS kuning-putih.",
+        "base_preset": "podcast",
+        "job_edit_format": "podcast",
+        "layout_mode": "single_focus",
+        "divider_enabled": False,
+        "caption_recipe": "clipper_pop_kuning",
+        "caption_bg_mode": "none",
+        "max_words_per_line": 4,
+        "auto_emoji_enabled": False,
+        "dual_keyword_enabled": False,
+        "placement_preset": "bottom_safe",
+        "adaptive_split_anchor": True,
+        "hook_enabled": False,
+        "opening_tts_enabled": False,
+        "vignette_enabled": False,
+        "topic_header_enabled": False,
+        "zoom_punch_enabled": True,
+        "zoom_punch_start_sec": 1.4,
+        "zoom_punch_duration_sec": 1.15,
+        "zoom_punch_factor": 1.20,
+        "zoom_punch_repeat_sec": 5.2,
+        "zoom_curve": "smooth_in_out",
+        "zoom_sync_sfx": True,
+        "zoom_target": "facecam",
+        "interactive_reaction_cuts": True,
+        "silence_trim_enabled": True,
+        "silence_max_gap_sec": 0.28,
+        "contextual_sfx_enabled": True,
+        "censor_profanity_enabled": True,
+        "min_shot_sec": 0.45,
+        "font_family": "Impact",
+        "subtitle_primary_color_hex": "#FDD700",
+        "highlight_color_hex": "#FFFFFF",
+        "active_word_scale": 1.32,
+        "subtitle_uppercase": True,
+        "progress_bar_color_hex": "#FDD700",
+        "source_credit_enabled": True,
+        "source_credit_prefix": "TONTON SELENGKAPNYA DI",
+        "share_cta_enabled": True,
+        "watermark_enabled": True,
+        "watermark_circle_crop": True,
+        "focus_strategy": "auto_topic",
+        "group_mode": "grid",
+        "transition_mode": "fixed",
+        "transition_type": "none",
+        "transition_sfx": "none",
     },
     {
         "id": "news_breaking_bar",
@@ -890,6 +1046,9 @@ class TemplatePackEntry(BaseModel):
     auto_emoji_enabled: Optional[bool] = None
     dual_keyword_enabled: Optional[bool] = None
     placement_preset: str = "bottom_safe"
+    adaptive_split_anchor: Optional[bool] = None
+    subtitle_primary_color_hex: Optional[str] = None
+    subtitle_uppercase: Optional[bool] = None
     hook_enabled: bool = True
     hook_design_style: Optional[str] = None
     hook_font_size: Optional[int] = None
@@ -909,9 +1068,16 @@ class TemplatePackEntry(BaseModel):
     zoom_sync_sfx: Optional[bool] = None
     zoom_target: Optional[str] = None
     interactive_reaction_cuts: Optional[bool] = None
+    min_shot_sec: Optional[float] = None
     silence_trim_enabled: Optional[bool] = None
     silence_max_gap_sec: Optional[float] = None
     contextual_sfx_enabled: Optional[bool] = None
+    censor_profanity_enabled: Optional[bool] = None
+    source_credit_enabled: Optional[bool] = None
+    source_credit_prefix: Optional[str] = None
+    share_cta_enabled: Optional[bool] = None
+    watermark_enabled: Optional[bool] = None
+    watermark_circle_crop: Optional[bool] = None
     font_family: Optional[str] = None
     highlight_color_hex: Optional[str] = None
     secondary_keyword_color_hex: Optional[str] = None
@@ -1000,12 +1166,12 @@ def recommend_templates_for_context(
         (("game", "gameplay", "clutch", "ranked", "valorant", "mobile legends", "ff", "pubg", "subathon"), ["gaming_interactive_meme", "gaming_split", "gaming_split_interaktif"]),
         (("saham", "crypto", "kripto", "bitcoin", "bisnis", "omzet", "cuan", "investasi", "uang", "marketing"), ["biz_crypto_chart", "biz_executive_noir", "biz_case_study_glass"]),
         (("ustadz", "kajian", "tausiyah", "doa", "alquran", "shalat", "hijrah", "pahala", "surga"), ["religi_tausiyah_kalem", "edu_motivasi_sinematik"]),
-        (("ngakak", "kocak", "prank", "wkwk", "haha", "lucu", "standup", "komedi", "clipper", "shorts", "react", "omel"), ["shorts_clipper_pop", "ginux_clip_meme", "comedy_punch_whip", "ginux_reaction_zoom"]),
+        (("ngakak", "kocak", "prank", "wkwk", "haha", "lucu", "standup", "komedi", "clipper", "shorts", "react", "omel"), ["podcast_clipper_interaktif", "shorts_clipper_pop", "ginux_clip_meme", "comedy_punch_whip"]),
         (("curhat", "cerita", "horor", "misteri", "plot twist", "selingkuh", "drama"), ["story_drama_zoom", "story_confession_blur"]),
         (("belajar", "tips", "cara", "tutorial", "produktivitas", "coding", "edukasi"), ["edu_abdaal_clean", "edu_whiteboard_pip"]),
         (("berita", "breaking", "viral", "heboh", "trending", "kasus"), ["news_breaking_bar", "podcast_mageran_glass"]),
         (("lagu", "lirik", "musik", "vlog", "travel", "konser", "cover"), ["musik_lirik_neon", "vlog_aesthetic_blur"]),
-        (("podcast", "host", "narasumber", "tamu", "diskusi", "ngobrol", "bintang tamu"), ["podcast_panel_5_orang", "podcast", "podcast_duo_split"]),
+        (("podcast", "host", "narasumber", "tamu", "diskusi", "ngobrol", "bintang tamu"), ["podcast_clipper_interaktif", "podcast_panel_5_orang", "podcast", "podcast_duo_split"]),
     ]
 
     for keywords, cands in kw_rules:
@@ -1157,6 +1323,10 @@ def render_template_thumbnail_qimage(
     cfg.overlays.hook_banner.font_size = max(12, int(round(cfg.overlays.hook_banner.font_size * 0.5)))
     cfg.overlays.hook_banner.pos_y = int(round(cfg.overlays.hook_banner.pos_y * 0.5))
     cfg.overlays.climax_effects.progress_bar_enabled = True
+    if cfg.overlays.source_credit.enabled and not cfg.overlays.source_credit.text.strip():
+        cfg.overlays.source_credit.text = "YT CHANNEL PODCAST"
+    if cfg.overlays.watermark.enabled and not cfg.overlays.watermark.logo_path and not cfg.overlays.watermark.text.strip():
+        cfg.overlays.watermark.text = "ATRO"
     if cfg.subtitles.placement_preset == "above_speaker" and not cfg.layout.shot_crops:
         from atro.core.composer_schema import CropBoxConfig, FaceAnchorBox, ShotCropSegment
 

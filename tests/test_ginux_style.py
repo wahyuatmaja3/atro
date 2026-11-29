@@ -580,3 +580,66 @@ def test_ui_ginux_controls_step2_and_studio(tmp_path: Path, monkeypatch):
         studio.close()
         studio.deleteLater()
 
+
+@pytest.mark.asyncio
+async def test_jump_cut_skips_when_non_verbal_action_would_collapse_clip(tmp_path: Path, monkeypatch) -> None:
+    from atro.modules.cutter import service as cutter_mod
+
+    src = tmp_path / "src.mp4"
+    src.write_bytes(b"fake_video")
+    dl = DownloadResult(
+        job_id="j_jc_guard",
+        video_id="v_jc",
+        title="Game Chase",
+        channel="Gamer",
+        duration_sec=60.0,
+        width=1920,
+        height=1080,
+        fps=30.0,
+        source_video_path=str(src),
+    )
+    cfg = build_ready_template_config("ginux_clip_meme", clip_title="Kabur", start_time=0.0, end_time=46.5)
+    # Simulate chase scene where Whisper only captured 5s of screaming across a 46.5s clip (< 35% kept)
+    segs = [
+        TranscriptSegment(
+            index=0,
+            start=4.0,
+            end=7.0,
+            text="Awas di belakang ada monster lari cepat",
+            words=[
+                TranscriptWord(word="Awas", start=4.0, end=4.4),
+                TranscriptWord(word="di", start=4.5, end=4.7),
+                TranscriptWord(word="belakang", start=4.8, end=5.3),
+                TranscriptWord(word="ada", start=5.4, end=5.7),
+                TranscriptWord(word="monster", start=5.8, end=6.3),
+                TranscriptWord(word="lari", start=6.4, end=6.7),
+                TranscriptWord(word="cepat", start=6.7, end=7.0),
+            ],
+        )
+    ]
+
+    called = False
+
+    async def fail_if_ffmpeg_runs(*_a, **_kw):
+        nonlocal called
+        called = True
+        return 0, []
+
+    monkeypatch.setattr(cutter_mod, "run_subprocess_streaming", fail_if_ffmpeg_runs)
+    service = cutter_mod.CutterService()
+    logger = JobLogger("j_jc_guard", tmp_path / "job.log")
+
+    res = await service._build_jump_cut_source(
+        download=dl,
+        config=cfg,
+        transcript_segments=segs,
+        padded_start=0.0,
+        padded_end=46.5,
+        clips_dir=tmp_path,
+        ffmpeg_path=Path("ffmpeg"),
+        logger=logger,
+        cancel_event=None,
+    )
+    assert res is None
+    assert called is False
+
