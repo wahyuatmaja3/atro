@@ -34,6 +34,23 @@ def format_transcript_lines(transcript: TranscriptResult) -> str:
     )
 
 
+def format_transcript_for_analysis(
+    transcript: TranscriptResult,
+    gap_marker_sec: float = 2.5,
+) -> str:
+    """Format transcript with explicit pause/topic-break markers so LLM sees natural story boundaries."""
+    lines: list[str] = []
+    prev_end: Optional[float] = None
+    for seg in transcript.segments:
+        if prev_end is not None:
+            gap = seg.start - prev_end
+            if gap >= gap_marker_sec:
+                lines.append(f"--- [JEDA {gap:.1f}s] ---")
+        lines.append(f"[{seg.start:.2f} - {seg.end:.2f}] {seg.text}")
+        prev_end = seg.end
+    return "\n".join(lines)
+
+
 def _sort_candidates(candidates: list[SubtitleCandidate], preferred_lang: Optional[str]) -> list[SubtitleCandidate]:
     def _rank(cand: SubtitleCandidate) -> tuple[int, int, int]:
         manual_rank = 0 if not cand.is_auto_generated else 1

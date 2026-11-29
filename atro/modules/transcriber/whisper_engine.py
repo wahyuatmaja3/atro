@@ -7,6 +7,8 @@ import ctypes
 import gc
 import inspect
 import os
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -16,7 +18,11 @@ from typing import Any, Optional
 
 from atro.core.logging_utils import JobLogger
 from atro.core.schemas import TranscriptSegment, TranscriptWord
-from atro.core.subprocess_utils import JobCancelledError, run_subprocess_streaming
+from atro.core.subprocess_utils import (
+    JobCancelledError,
+    get_windows_creation_flags,
+    run_subprocess_streaming,
+)
 
 _PUNCT_ONLY = set(".,!?;:…'\"”’)]}")
 
@@ -54,6 +60,15 @@ _MODEL_LOCK = threading.Lock()
 _CACHED_ENTRY: Optional[tuple[tuple[Any, ...], Any, Any, Any]] = None
 _ADDED_DLL_DIRS: set[str] = set()
 _ADDED_DLL_HANDLES: list[Any] = []
+_CUDA_BATCH_STEPS: tuple[int, ...] = (16, 8, 4, 2)
+_MODEL_VRAM_ESTIMATES_MB: tuple[tuple[str, int, int], ...] = (
+    ("tiny", 180, 90),
+    ("base", 250, 110),
+    ("small", 420, 140),
+    ("medium", 1080, 300),
+    ("turbo", 1200, 320),
+    ("large", 1900, 380),
+)
 
 
 def clear_whisper_model_cache() -> None:
@@ -62,6 +77,117 @@ def clear_whisper_model_cache() -> None:
     with _MODEL_LOCK:
         _CACHED_ENTRY = None
     gc.collect()
+
+
+def _is_model_cached_on_cuda(model_name: str, compute_type: str) -> bool:
+    key = (model_name, "cuda", compute_type, 0)
+    with _MODEL_LOCK:
+        return _CACHED_ENTRY is not None and _CACHED_ENTRY[0] == key
+
+
+def _query_cuda_free_vram_mb() -> Optional[int]:
+    """Return free VRAM in MiB for GPU 0 via nvidia-smi, or None if unavailable."""
+    nvsmi = shutil.which("nvidia-smi")
+    if not nvsmi and sys.platform == "win32":
+        for cand in (
+            Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
+            Path(r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe"),
+        ):
+            if cand.is_file():
+                nvsmi = str(cand)
+                break
+    if not nvsmi:
+        return None
+    try:
+        proc = subprocess.run(
+            [nvsmi, "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3,
+            creationflags=get_windows_creation_flags(),
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return None
+        first_line = proc.stdout.strip().splitlines()[0].strip()
+        val = int(float(first_line))
+        return val if val > 0 else None
+    except Exception:
+        return None
+
+
+def _estimate_model_vram_profile(model_name: str) -> tuple[int, int]:
+    """Return approximate `(weights_mb, per_batch_item_mb)` for CUDA auto-tuning."""
+    low = (model_name or "").strip().lower()
+    for key, weights_mb, per_item_mb in _MODEL_VRAM_ESTIMATES_MB:
+        if key in low:
+            return weights_mb, per_item_mb
+    return 1100, 300
+
+
+def _select_auto_cuda_batch_size(
+    model_name: str,
+    requested_batch: int,
+    free_vram_mb: Optional[int],
+    model_cached_on_cuda: bool = False,
+) -> int:
+    """Pick safe CUDA batch_size from free VRAM (returns 0 to prefer sequential decoding)."""
+    req = max(1, int(requested_batch))
+    if free_vram_mb is None:
+        return req
+    weights_mb, per_item_mb = _estimate_model_vram_profile(model_name)
+    reserve_mb = 450
+    usable_mb = free_vram_mb - reserve_mb - (0 if model_cached_on_cuda else weights_mb)
+    if usable_mb < per_item_mb * 2:
+        return 0
+    max_items = max(2, usable_mb // per_item_mb)
+    limit = min(req, max_items)
+    for cand in _CUDA_BATCH_STEPS:
+        if cand <= limit:
+            return cand
+    return 0
+
+
+def _build_cuda_attempt_plan(
+    use_batched: bool,
+    initial_batch: int,
+    beam_size: int,
+    best_of: int,
+) -> list[tuple[bool, int, int, int]]:
+    """Build deduplicated CUDA step-down ladder `(use_batched, batch_size, beam_size, best_of)`."""
+    plan: list[tuple[bool, int, int, int]] = []
+    if use_batched and initial_batch >= 2:
+        plan.append((True, initial_batch, beam_size, best_of))
+        for step_bs in (8, 4, 2):
+            if step_bs < initial_batch:
+                step_beam = min(beam_size, 2) if step_bs >= 4 else 1
+                step_best = min(best_of, 2) if step_bs >= 4 else 1
+                plan.append((True, step_bs, step_beam, step_best))
+        plan.append((False, 1, 1, 1))
+    else:
+        plan.append((False, 1, beam_size, best_of))
+        if beam_size > 1 or best_of > 1:
+            plan.append((False, 1, 1, 1))
+
+    dedup: list[tuple[bool, int, int, int]] = []
+    for item in plan:
+        if item not in dedup:
+            dedup.append(item)
+    return dedup
+
+
+def _is_cuda_oom_error(exc: Exception) -> bool:
+    """Return True when exception indicates CUDA out-of-memory."""
+    low = str(exc).lower()
+    return any(
+        marker in low
+        for marker in (
+            "out of memory",
+            "cublas_status_alloc_failed",
+            "cudnn_status_alloc_failed",
+        )
+    )
 
 
 def get_optimal_cpu_threads() -> int:
@@ -111,22 +237,31 @@ def get_optimal_cpu_threads() -> int:
 
 
 def _register_nvidia_dll_dirs() -> None:
-    """Register bundled site-packages NVIDIA DLL folders on Windows if installed."""
+    """Register bundled NVIDIA DLL folders on Windows (site-packages and PyInstaller frozen)."""
     if sys.platform != "win32" or not hasattr(os, "add_dll_directory"):
         return
-    base = Path(sys.prefix) / "Lib" / "site-packages" / "nvidia"
-    if not base.is_dir():
-        return
-    for sub in ("cublas", "cudnn", "cuda_runtime"):
-        bin_dir = base / sub / "bin"
-        if bin_dir.is_dir():
-            s = str(bin_dir)
-            if s not in _ADDED_DLL_DIRS:
-                try:
-                    _ADDED_DLL_HANDLES.append(os.add_dll_directory(s))
-                    _ADDED_DLL_DIRS.add(s)
-                except Exception:
-                    pass
+    candidate_bases: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidate_bases.append(Path(meipass) / "nvidia")
+    candidate_bases.append(Path(sys.prefix) / "nvidia")
+    candidate_bases.append(Path(sys.prefix) / "Lib" / "site-packages" / "nvidia")
+
+    seen_bases: set[Path] = set()
+    for base in candidate_bases:
+        if base in seen_bases or not base.is_dir():
+            continue
+        seen_bases.add(base)
+        for sub in ("cublas", "cudnn", "cuda_runtime"):
+            bin_dir = base / sub / "bin"
+            if bin_dir.is_dir():
+                s = str(bin_dir)
+                if s not in _ADDED_DLL_DIRS:
+                    try:
+                        _ADDED_DLL_HANDLES.append(os.add_dll_directory(s))
+                        _ADDED_DLL_DIRS.add(s)
+                    except Exception:
+                        pass
 
 
 def _probe_cuda_ready() -> tuple[bool, str]:
@@ -351,9 +486,17 @@ def _run_faster_whisper_sync(
         if asyncio.iscoroutine(res):
             asyncio.run_coroutine_threadsafe(res, loop)
 
-    def _transcribe_with_device(device: str, compute_type: str) -> tuple[list[TranscriptSegment], Optional[str]]:
+    def _transcribe_with_device(
+        device: str,
+        compute_type: str,
+        use_batched_override: Optional[bool] = None,
+        batch_size_override: Optional[int] = None,
+        beam_size_override: Optional[int] = None,
+        best_of_override: Optional[int] = None,
+    ) -> tuple[list[TranscriptSegment], Optional[str]]:
         t_start = time.perf_counter()
-        use_batched = bool(profile["use_batched"] and batched_cls is not None)
+        raw_use_batched = profile["use_batched"] if use_batched_override is None else use_batched_override
+        use_batched = bool(raw_use_batched and batched_cls is not None)
         model, batched_pipe, cache_hit = _get_or_load_whisper_model(
             model_cls=model_cls,
             batched_cls=batched_cls,
@@ -365,7 +508,10 @@ def _run_faster_whisper_sync(
         )
         pipe = batched_pipe if (use_batched and batched_pipe is not None) else model
         is_batched_active = pipe is not model
-        batch_sz = int(profile["cuda_batch_size"] if device == "cuda" else profile["cpu_batch_size"])
+        default_bs = profile["cuda_batch_size"] if device == "cuda" else profile["cpu_batch_size"]
+        batch_sz = int(batch_size_override if batch_size_override is not None else default_bs)
+        beam_sz = int(beam_size_override if beam_size_override is not None else profile["beam_size"])
+        best_of_val = int(best_of_override if best_of_override is not None else profile["best_of"])
         thr_note = f", threads={cpu_threads}" if device == "cpu" else ""
         bat_note = f", batched={batch_sz}" if is_batched_active else ", sequential"
         cache_note = " (cached)" if cache_hit else ""
@@ -380,14 +526,14 @@ def _run_faster_whisper_sync(
             "vad_filter": True,
             "vad_parameters": {
                 "min_silence_duration_ms": 260,
-                "speech_pad_ms": 160,
+                "speech_pad_ms": 220,
             },
             "word_timestamps": True,
             "condition_on_previous_text": False,
-            "beam_size": int(profile["beam_size"]),
+            "beam_size": beam_sz,
         }
         if "best_of" in supported_params and not is_batched_active:
-            tx_kwargs["best_of"] = int(profile["best_of"])
+            tx_kwargs["best_of"] = best_of_val
         if "temperature" in supported_params:
             tx_kwargs["temperature"] = list(profile["temperature"])
         if is_batched_active and "batch_size" in supported_params:
@@ -448,16 +594,68 @@ def _run_faster_whisper_sync(
         cuda_ok, cuda_reason = _probe_cuda_ready()
         if cuda_ok:
             cuda_ctype = _select_cuda_compute_type()
-            try:
-                segs, lang = _transcribe_with_device("cuda", cuda_ctype)
-                return segs, lang, f"{model_name} (cuda/{cuda_ctype})"
-            except JobCancelledError:
-                raise
-            except Exception as exc:
-                if device_pref == "cuda":
-                    logger.warning("transcriber", f"CUDA Whisper gagal ({exc}); fallback ke CPU int8...")
-                else:
-                    logger.warning("transcriber", f"GPU CUDA tidak siap ({exc}); fallback otomatis ke CPU int8.")
+            req_batched = bool(profile["use_batched"] and batched_cls is not None)
+            req_batch = int(profile["cuda_batch_size"])
+            req_beam = int(profile["beam_size"])
+            req_best = int(profile["best_of"])
+
+            free_vram = _query_cuda_free_vram_mb()
+            cached_cuda = _is_model_cached_on_cuda(model_name, cuda_ctype)
+            tuned_batch = (
+                _select_auto_cuda_batch_size(model_name, req_batch, free_vram, cached_cuda)
+                if req_batched
+                else 0
+            )
+            if req_batched and tuned_batch != req_batch and free_vram is not None:
+                mode_desc = (
+                    f"batch {req_batch} -> {tuned_batch}"
+                    if tuned_batch >= 2
+                    else f"batch {req_batch} -> sequential"
+                )
+                logger.info(
+                    "transcriber",
+                    f"Auto-tuning GPU VRAM (bebas ~{free_vram} MiB): model '{model_name}' disesuaikan {mode_desc}.",
+                )
+
+            attempt_plan = _build_cuda_attempt_plan(
+                use_batched=(req_batched and tuned_batch >= 2),
+                initial_batch=max(2, tuned_batch) if req_batched else 1,
+                beam_size=req_beam,
+                best_of=req_best,
+            )
+
+            for attempt_idx, (try_batched, try_batch, try_beam, try_best) in enumerate(attempt_plan):
+                oom_msg: Optional[str] = None
+                has_next = attempt_idx < len(attempt_plan) - 1
+                try:
+                    segs, lang = _transcribe_with_device(
+                        "cuda",
+                        cuda_ctype,
+                        use_batched_override=try_batched,
+                        batch_size_override=try_batch,
+                        beam_size_override=try_beam,
+                        best_of_override=try_best,
+                    )
+                    return segs, lang, f"{model_name} (cuda/{cuda_ctype})"
+                except JobCancelledError:
+                    raise
+                except Exception as exc:
+                    if _is_cuda_oom_error(exc) and has_next:
+                        oom_msg = str(exc)
+                    else:
+                        if device_pref == "cuda":
+                            logger.warning("transcriber", f"CUDA Whisper gagal ({exc}); fallback ke CPU int8...")
+                        else:
+                            logger.warning("transcriber", f"GPU CUDA tidak siap ({exc}); fallback otomatis ke CPU int8.")
+                        break
+                if oom_msg is not None:
+                    next_b, next_bs, next_beam, _ = attempt_plan[attempt_idx + 1]
+                    next_desc = f"batched={next_bs}" if next_b else f"sequential (beam={next_beam})"
+                    logger.warning(
+                        "transcriber",
+                        f"CUDA kehabisan VRAM ({oom_msg}); auto-tuning beralih ke {next_desc} di GPU...",
+                    )
+                    clear_whisper_model_cache()
         else:
             if device_pref == "cuda":
                 logger.warning("transcriber", f"CUDA dipilih tetapi tidak siap ({cuda_reason}); fallback ke CPU int8.")

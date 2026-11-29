@@ -39,7 +39,9 @@ from atro.modules.transcriber.proofreader import (
     infer_language_hint,
     proofread_clip_segments_with_llm,
     proofread_transcript_segments_with_llm,
+    sanitize_media_title,
 )
+from atro.modules.transcriber.service import format_transcript_for_analysis
 from atro.core.subprocess_utils import JobCancelledError
 from tests.test_composer_studio import ensure_qt_gui_app
 
@@ -366,9 +368,18 @@ def test_prompts_enforce_nonformal_creative_video_specific_titles_and_settings_u
         dlg.deleteLater()
 
 
-def test_transcript_proofread_defaults_off_to_prevent_unexpected_token_drain(tmp_path: Path) -> None:
+def test_transcript_proofread_and_speed_mode_defaults_prioritize_clean_subtitles(tmp_path: Path) -> None:
     s = AppSettings(workspace_dir=tmp_path, bin_dir=tmp_path, backsound_dir=tmp_path)
-    assert s.enable_transcript_proofread is False
+    assert s.enable_transcript_proofread is True
+    assert s.whisper_speed_mode == "balanced"
+
+    s_off = AppSettings(
+        workspace_dir=tmp_path,
+        bin_dir=tmp_path,
+        backsound_dir=tmp_path,
+        enable_transcript_proofread=False,
+    )
+    assert s_off.enable_transcript_proofread is False
 
 
 @pytest.mark.asyncio
@@ -965,3 +976,210 @@ async def test_extract_audio_wav_skips_fresh_cached_wav_and_settings_speed_ui(tm
     finally:
         dlg.close()
         dlg.deleteLater()
+
+
+def test_sanitize_media_title_and_clean_asr_hallucinations_and_typos() -> None:
+    raw = "YTDown.com_YouTube_Media_yoFF49iZChg_001_1080p"
+    assert sanitize_media_title(raw) == ""
+    assert sanitize_media_title("YTDown.com_YouTube_Podcast_Cerita_Depok_720p") == "Podcast Cerita Depok"
+
+    prompt = build_whisper_initial_prompt(raw, "Podcast Jaksel", "id")
+    assert "YTDown" not in prompt
+    assert "yoFF49iZChg" not in prompt
+    assert "1080p" not in prompt
+    assert "Topik:" not in prompt
+    assert "Pembicara:" not in prompt
+    assert "Podcast Jaksel" in prompt
+
+    hotwords = build_whisper_hotwords(raw, "Podcast Jaksel") or ""
+    assert "YTDown" not in hotwords
+    assert "1080p" not in hotwords
+
+    segments = [
+        TranscriptSegment(
+            index=0,
+            start=1.0,
+            end=4.0,
+            text="Pembicara -Pembicari -Pemain -Ayu -Ting -Depok -Jaksel -001.",
+            words=[
+                TranscriptWord(word="Pembicara", start=1.0, end=1.5),
+                TranscriptWord(word="-Pembicari", start=1.5, end=2.0),
+                TranscriptWord(word="-Depok", start=2.0, end=2.5),
+                TranscriptWord(word="-001.", start=2.5, end=4.0),
+            ],
+        ),
+        TranscriptSegment(
+            index=1,
+            start=5.0,
+            end=9.0,
+            text="Ayu Ting -Ting ngantri -nya di SMP -nya pas isriku beli skusihi pakai chaos oblong kegudang",
+            words=[
+                TranscriptWord(word="Ayu", start=5.0, end=5.3),
+                TranscriptWord(word="Ting", start=5.3, end=5.5),
+                TranscriptWord(word="-Ting", start=5.5, end=5.8),
+                TranscriptWord(word="ngantri", start=5.8, end=6.1),
+                TranscriptWord(word="-nya", start=6.1, end=6.3),
+                TranscriptWord(word="di", start=6.3, end=6.5),
+                TranscriptWord(word="SMP", start=6.5, end=6.7),
+                TranscriptWord(word="-nya", start=6.7, end=6.9),
+                TranscriptWord(word="pas", start=6.9, end=7.1),
+                TranscriptWord(word="isriku", start=7.1, end=7.4),
+                TranscriptWord(word="beli", start=7.4, end=7.6),
+                TranscriptWord(word="skusihi", start=7.6, end=8.0),
+                TranscriptWord(word="pakai", start=8.0, end=8.2),
+                TranscriptWord(word="chaos", start=8.2, end=8.5),
+                TranscriptWord(word="oblong", start=8.5, end=8.7),
+                TranscriptWord(word="kegudang", start=8.7, end=9.0),
+            ],
+        ),
+        TranscriptSegment(
+            index=2,
+            start=10.0,
+            end=12.0,
+            text="Pembicara podcast ini bias -biasa aja sih tapi lucu",
+            words=[
+                TranscriptWord(word="Pembicara", start=10.0, end=10.4),
+                TranscriptWord(word="podcast", start=10.4, end=10.7),
+                TranscriptWord(word="ini", start=10.7, end=10.9),
+                TranscriptWord(word="bias", start=10.9, end=11.1),
+                TranscriptWord(word="-biasa", start=11.1, end=11.4),
+                TranscriptWord(word="aja", start=11.4, end=11.6),
+                TranscriptWord(word="sih", start=11.6, end=11.8),
+                TranscriptWord(word="tapi", start=11.8, end=11.9),
+                TranscriptWord(word="lucu", start=11.9, end=12.0),
+            ],
+        ),
+    ]
+    cleaned = clean_transcript_segments_offline(segments)
+    assert len(cleaned) == 2
+    assert "Ayu Ting-Ting" in cleaned[0].text
+    assert "ngantrinya" in cleaned[0].text
+    assert "SMP-nya" in cleaned[0].text
+    assert "istriku" in cleaned[0].text
+    assert "squishy" in cleaned[0].text
+    assert "kaos oblong" in cleaned[0].text
+    assert "ke gudang" in cleaned[0].text
+    assert "Pembicara podcast ini biasa-biasa aja sih tapi lucu" == cleaned[1].text
+
+
+def test_format_transcript_for_analysis_marks_long_pauses() -> None:
+    tr = TranscriptResult(
+        job_id="j_jeda",
+        source="faster_whisper",
+        language="id",
+        segments=[
+            TranscriptSegment(index=0, start=10.0, end=14.0, text="Cerita pertama selesai."),
+            TranscriptSegment(index=1, start=18.2, end=21.0, text="Nah ini cerita baru."),
+        ],
+    )
+    formatted = format_transcript_for_analysis(tr, gap_marker_sec=2.5)
+    assert "--- [JEDA 4.2s] ---" in formatted
+    assert "[10.00 - 14.00] Cerita pertama selesai." in formatted
+    assert "[18.20 - 21.00] Nah ini cerita baru." in formatted
+
+
+def test_register_nvidia_dll_dirs_supports_frozen_meipass_and_site_packages(tmp_path: Path, monkeypatch) -> None:
+    import os
+    import sys
+    from atro.modules.transcriber import whisper_engine as we
+
+    if not hasattr(os, "add_dll_directory"):
+        pytest.skip("os.add_dll_directory only available on Windows Python 3.8+")
+
+    meipass_dir = tmp_path / "frozen_internal"
+    frozen_cublas = meipass_dir / "nvidia" / "cublas" / "bin"
+    frozen_cublas.mkdir(parents=True)
+
+    venv_prefix = tmp_path / "venv"
+    site_cublas = venv_prefix / "Lib" / "site-packages" / "nvidia" / "cublas" / "bin"
+    site_cublas.mkdir(parents=True)
+
+    registered: list[str] = []
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "_MEIPASS", str(meipass_dir), raising=False)
+    monkeypatch.setattr(sys, "prefix", str(venv_prefix))
+    monkeypatch.setattr(we, "_ADDED_DLL_DIRS", set())
+    monkeypatch.setattr(we, "_ADDED_DLL_HANDLES", [])
+    monkeypatch.setattr(os, "add_dll_directory", lambda p: registered.append(p) or p)
+
+    we._register_nvidia_dll_dirs()
+    assert str(frozen_cublas) in registered
+    assert str(site_cublas) in registered
+
+
+@pytest.mark.asyncio
+async def test_cuda_auto_tuning_selects_safe_batch_and_steps_down_on_oom(tmp_path: Path, monkeypatch) -> None:
+    import faster_whisper
+    from atro.modules.transcriber import whisper_engine as we
+
+    we.clear_whisper_model_cache()
+    # 1) VRAM auto-tuning choices across model sizes and free memory
+    assert we._select_auto_cuda_batch_size("small", 16, 4004, False) == 16
+    assert we._select_auto_cuda_batch_size("medium", 16, 4004, False) == 8
+    assert we._select_auto_cuda_batch_size("medium", 16, 3200, False) == 4
+    assert we._select_auto_cuda_batch_size("medium", 16, 2970, True) == 8
+    assert we._select_auto_cuda_batch_size("large-v3-turbo", 16, 4004, False) == 4
+    assert we._select_auto_cuda_batch_size("medium", 16, 11500, False) == 16
+    assert we._select_auto_cuda_batch_size("medium", 16, 1800, False) == 0
+
+    # 2) OOM on first CUDA batch (8) steps down to 4 on CUDA without dropping to CPU
+    attempts: list[tuple[str, str, int]] = []
+
+    class FakeModel:
+        def __init__(self, model_name, device="cpu", compute_type="int8", cpu_threads=0):
+            self.device = device
+
+        def transcribe(self, audio, **_kw):
+            attempts.append((self.device, "seq", 1))
+            seg = SimpleNamespace(
+                start=0.1,
+                end=1.2,
+                text="Sequential fallback.",
+                words=[SimpleNamespace(word="Sequential", start=0.1, end=0.6), SimpleNamespace(word="fallback.", start=0.65, end=1.2)],
+            )
+            return iter([seg]), SimpleNamespace(language="id")
+
+    class FakeBatched:
+        def __init__(self, model):
+            self.model = model
+
+        def transcribe(self, audio, batch_size=8, **_kw):
+            attempts.append((self.model.device, "batched", int(batch_size)))
+            if self.model.device == "cuda" and int(batch_size) >= 8:
+                raise RuntimeError("CUDA failed with error out of memory")
+            seg = SimpleNamespace(
+                start=0.1,
+                end=1.5,
+                text="Berhasil di GPU!",
+                words=[
+                    SimpleNamespace(word="Berhasil", start=0.1, end=0.5),
+                    SimpleNamespace(word="di", start=0.55, end=0.8),
+                    SimpleNamespace(word="GPU!", start=0.85, end=1.5),
+                ],
+            )
+            return iter([seg]), SimpleNamespace(language="id")
+
+    monkeypatch.setattr(faster_whisper, "WhisperModel", FakeModel)
+    monkeypatch.setattr(faster_whisper, "BatchedInferencePipeline", FakeBatched)
+    monkeypatch.setattr(we, "_probe_cuda_ready", lambda: (True, "CUDA siap"))
+    monkeypatch.setattr(we, "_select_cuda_compute_type", lambda: "int8")
+    monkeypatch.setattr(we, "_query_cuda_free_vram_mb", lambda: 4004)
+
+    wav = tmp_path / "audio.wav"
+    wav.write_bytes(b"RIFF" + b"\x00" * 64)
+    logger = JobLogger("j_tune", tmp_path / "tune.log")
+
+    segs, lang, used = await we.transcribe_with_faster_whisper(
+        audio_path=wav,
+        video_duration_sec=5.0,
+        model_name="medium",
+        device_pref="cuda",
+        logger=logger,
+        language_hint="id",
+        speed_mode="balanced",
+    )
+    assert lang == "id"
+    assert used == "medium (cuda/int8)"
+    assert attempts == [("cuda", "batched", 8), ("cuda", "batched", 4)]
+    assert "Berhasil di GPU!" in segs[0].text
+    we.clear_whisper_model_cache()

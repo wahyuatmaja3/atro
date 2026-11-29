@@ -26,6 +26,17 @@ _WORD_SPLIT_RE = re.compile(r"^([^\w]*)(.*?)([^\w]*)$", re.UNICODE)
 _ALNUM_RE = re.compile(r"[^\w]+", re.UNICODE)
 _MULTI_SPACE_RE = re.compile(r"\s+")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([.,!?;:…])")
+_HYPHEN_CLITIC_SPACE_RE = re.compile(r"(\w)\s+-(nya|ku|mu|lah|kah|tah|pun)\b", re.IGNORECASE | re.UNICODE)
+_HYPHEN_WORD_SPACE_RE = re.compile(r"(\w)\s+-(\w)", re.UNICODE)
+_PHRASE_TYPO_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bchaos\s+oblong\b", re.IGNORECASE), "kaos oblong"),
+    (re.compile(r"\bbias-biasa\b", re.IGNORECASE), "biasa-biasa"),
+)
+_FILENAME_JUNK_TOKEN_RE = re.compile(
+    r"(?i)^(?:ytdown(?:\.com)?|youtube[_\-]?media|y2mate|savefrom|ssyoutube|yt1s|\d{3,4}p|\d{2,3}fps|4k|8k|0\d{2})$"
+)
+_YT_ID_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_PROMPT_ECHO_WORDS = frozenset({"pembicara", "pembicari", "pembacara", "pembicar", "ytdown", "youtube", "media"})
 
 _ID_TITLE_HINTS: set[str] = {
     "yang",
@@ -163,6 +174,58 @@ _ID_TYPO_MAP: dict[str, str] = {
     "spil": "spill",
     "kringe": "cringe",
     "toksik": "toxic",
+    "isriku": "istriku",
+    "isri": "istri",
+    "isrinya": "istrinya",
+    "sekolhan": "sekolahan",
+    "sekolhanya": "sekolahannya",
+    "jakartya": "Jakarta",
+    "jakrta": "Jakarta",
+    "jadual": "jadwal",
+    "jadualnya": "jadwalnya",
+    "faham": "paham",
+    "difahami": "dipahami",
+    "percentasi": "presentasi",
+    "persentasi": "presentasi",
+    "skusih": "squishy",
+    "skusihi": "squishy",
+    "skuisi": "squishy",
+    "skuisie": "squishy",
+    "skuisis": "squishy",
+    "skuisinya": "squishy-nya",
+    "skusinya": "squishy-nya",
+    "krabbi": "Krabby",
+    "krabbie": "Krabby",
+    "krabbipettynya": "Krabby Patty-nya",
+    "pettynya": "Patty-nya",
+    "kegudang": "ke gudang",
+    "dimobil": "di mobil",
+    "dimeja": "di meja",
+    "dikemang": "di Kemang",
+    "digudah": "di gudang",
+    "diguadah": "di gudang",
+    "ditomat": "di tomat",
+    "ngantrik": "ngantri",
+    "ngantrii": "ngantri",
+    "dibukak": "dibuka",
+    "ampes": "sampe",
+    "ampir": "hampir",
+    "nyamppe": "nyampe",
+    "amkin": "makin",
+    "samma": "sama",
+    "pasor": "password",
+    "pasuarta": "password-nya",
+    "pasword": "password",
+    "ngodandanin": "ngedandanin",
+    "dananin": "dandanin",
+    "niantai": "nyantai",
+    "bentega": "mentega",
+    "gajelas": "gak jelas",
+    "gatau": "gak tau",
+    "gabisa": "gak bisa",
+    "gapapa": "gak papa",
+    "gamau": "gak mau",
+    "gausah": "gak usah",
 }
 
 
@@ -196,6 +259,35 @@ _OPENAI_PROOFREAD_JSON_SCHEMA: dict[str, Any] = {
 }
 
 
+def sanitize_media_title(raw_title: str) -> str:
+    """Strip downloader domains, video IDs, resolution tags, and filename underscores from media title."""
+    txt = (raw_title or "").strip()
+    if not txt:
+        return ""
+    txt = re.sub(r"https?://\S+", " ", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"\.(?:mp4|mkv|mov|webm|avi|m4v)$", "", txt, flags=re.IGNORECASE)
+    txt = re.sub(
+        r"(?i)(?:^|[\s_-])(?:ytdown(?:\.com)?(?:[\s_-]+youtube(?:[\s_-]+media)?)?|youtube[\s_-]+media)(?=$|[\s_-])",
+        " ",
+        txt,
+    )
+    raw_parts = re.split(r"[\s_]+", txt)
+    kept: list[str] = []
+    for part in raw_parts:
+        sub_parts = [p for p in part.split("-") if p] if ("_" in txt and "-" in part and len(part) > 16) else [part]
+        for tok in sub_parts:
+            clean_tok = tok.strip(".,!?;:\"'()[]{}#*@\ufe0f\u200d")
+            if not clean_tok:
+                continue
+            if _FILENAME_JUNK_TOKEN_RE.match(clean_tok):
+                continue
+            if _YT_ID_TOKEN_RE.match(clean_tok) and any(c.isdigit() for c in clean_tok) and any(c.isupper() for c in clean_tok) and any(c.islower() for c in clean_tok):
+                continue
+            kept.append(clean_tok)
+    out = _MULTI_SPACE_RE.sub(" ", " ".join(kept)).strip(" -_|")
+    return out
+
+
 def infer_language_hint(
     raw_lang: Optional[str],
     title: str = "",
@@ -215,9 +307,10 @@ def infer_language_hint(
         if len(base) == 2 and base.isalpha():
             return base
 
+    clean_title = sanitize_media_title(title) or title
     tokens = [
         _ALNUM_RE.sub("", tok.lower())
-        for tok in f"{title} {channel or ''}".split()
+        for tok in f"{clean_title} {channel or ''}".split()
     ]
     hits = sum(1 for tok in tokens if tok in _ID_TITLE_HINTS)
     if hits >= 2:
@@ -230,39 +323,52 @@ def build_whisper_initial_prompt(
     channel: Optional[str] = None,
     language: Optional[str] = None,
 ) -> str:
-    """Build concise context/spelling hint for faster-whisper without triggering repetition."""
+    """Build concise context/spelling hint for faster-whisper without triggering label repetition."""
     ctx_parts: list[str] = []
-    clean_title = _MULTI_SPACE_RE.sub(" ", (title or "").strip())
+    clean_title = sanitize_media_title(title)
     clean_ch = _MULTI_SPACE_RE.sub(" ", (channel or "").strip())
-    if clean_title:
-        ctx_parts.append(f"Topik: {clean_title[:120]}.")
-    if clean_ch:
-        ctx_parts.append(f"Pembicara: {clean_ch[:60]}.")
+    if clean_ch.lower() in {"local file", "local studio", "-"}:
+        clean_ch = ""
 
     lang = (language or "").strip().lower()
-    if lang == "id" or infer_language_hint(lang, clean_title, clean_ch) == "id":
+    is_id = lang == "id" or infer_language_hint(lang, clean_title or title, clean_ch) == "id"
+    if is_id:
         base = (
             "Transkrip obrolan Indonesia natural dan kasual, ejaan benar "
             "(gue, elu, nggak, gak, banget, kayak, emang, udah, yaudah, sih, nih, tuh, gitu)."
         )
+        if clean_title and clean_ch:
+            ctx_parts.append(f"Obrolan tentang {clean_title[:120]} bersama {clean_ch[:60]}.")
+        elif clean_title:
+            ctx_parts.append(f"Obrolan tentang {clean_title[:120]}.")
+        elif clean_ch:
+            ctx_parts.append(f"Bersama {clean_ch[:60]}.")
     else:
         base = "Accurate conversational transcript with proper names and natural punctuation."
+        if clean_title and clean_ch:
+            ctx_parts.append(f"Discussion on {clean_title[:120]} with {clean_ch[:60]}.")
+        elif clean_title:
+            ctx_parts.append(f"Discussion on {clean_title[:120]}.")
+        elif clean_ch:
+            ctx_parts.append(f"With {clean_ch[:60]}.")
 
     return _MULTI_SPACE_RE.sub(" ", f"{base} {' '.join(ctx_parts)}").strip()
 
 
 def build_whisper_hotwords(title: str = "", channel: Optional[str] = None) -> Optional[str]:
-    """Extract proper names & key terms from video title/channel to guide Whisper decoder."""
+    """Extract proper names & key terms from sanitized video title/channel to guide Whisper decoder."""
+    clean_title = sanitize_media_title(title)
+    clean_ch = "" if (channel or "").strip().lower() in {"local file", "local studio", "-"} else (channel or "")
     seen: list[str] = []
     seen_low: set[str] = set()
-    for raw_tok in f"{title} {channel or ''}".split():
+    for raw_tok in f"{clean_title} {clean_ch}".split():
         cleaned = raw_tok.strip(".,!?;:\"'()[]{}#*@")
         if len(cleaned) < 3:
             continue
         if cleaned.startswith("#") or cleaned.lower().startswith("http"):
             continue
         low = cleaned.lower()
-        if low in seen_low or low in {"dan", "the", "for", "with", "ke", "di", "ini", "itu"}:
+        if low in seen_low or low in {"dan", "the", "for", "with", "ke", "di", "ini", "itu", "here", "go"}:
             continue
         seen_low.add(low)
         seen.append(cleaned)
@@ -282,9 +388,11 @@ def _preserve_case(orig_core: str, fixed_lower_or_mixed: str) -> str:
 
 
 def _extract_reference_entities(title: str, channel: Optional[str]) -> dict[str, str]:
-    """Collect proper words (>=4 chars) from title/channel for fuzzy STT entity recovery."""
+    """Collect proper words (>=5 chars) from sanitized title/channel for fuzzy STT entity recovery."""
+    clean_title = sanitize_media_title(title) or title
+    clean_ch = "" if (channel or "").strip().lower() in {"local file", "local studio", "-"} else (channel or "")
     entities: dict[str, str] = {}
-    for tok in f"{title} {channel or ''}".split():
+    for tok in f"{clean_title} {clean_ch}".split():
         cleaned = re.sub(r"[^\w\-]", "", tok.strip())
         if len(cleaned) >= 5 and any(ch.isalpha() for ch in cleaned):
             entities.setdefault(cleaned.lower(), cleaned)
@@ -399,12 +507,50 @@ def _clean_single_token(tok: str, entities: dict[str, str]) -> str:
     return tok
 
 
+def _fix_whisper_hyphen_spacing(text: str) -> str:
+    """Repair Whisper's 'word -word' and 'word -nya' spacing artifacts."""
+    def _clitic_repl(match: re.Match[str]) -> str:
+        stem_end = match.group(1)
+        clitic = match.group(2)
+        if stem_end.isupper() or stem_end.isdigit():
+            return f"{stem_end}-{clitic}"
+        return f"{stem_end}{clitic}"
+
+    out = _HYPHEN_CLITIC_SPACE_RE.sub(_clitic_repl, text)
+    out = _HYPHEN_WORD_SPACE_RE.sub(r"\1-\2", out)
+    return out
+
+
+def _is_prompt_echo_hallucination(raw_text: str) -> bool:
+    """Detect Whisper silence hallucinations echoing prompt labels or downloader filenames."""
+    low = raw_text.lower().strip(".,!? ")
+    if not low:
+        return True
+    if low in {"pembicara", "pembicari", "pembacara", "pembicar", "ytdown", "ytdown.com"}:
+        return True
+    if any(marker in low for marker in ("ytdown", "youtube_media", "pembicari", "pembacara", "pembicara.com", "-001")):
+        return True
+    tokens = raw_text.split()
+    if len(tokens) <= 12:
+        echo_hits = 0
+        hyphen_cap_hits = 0
+        for tok in tokens:
+            if tok.startswith("-") and len(tok) > 2:
+                hyphen_cap_hits += 1
+            norm = _ALNUM_RE.sub("", tok.lower())
+            if norm in _PROMPT_ECHO_WORDS or tok.lower().endswith(".com"):
+                echo_hits += 1
+        if echo_hits >= 2 or (echo_hits >= 1 and hyphen_cap_hits >= 2) or hyphen_cap_hits >= 3:
+            return True
+    return False
+
+
 def clean_transcript_segments_offline(
     segments: list[TranscriptSegment],
     title: str = "",
     channel: Optional[str] = None,
 ) -> list[TranscriptSegment]:
-    """Fix common Indonesian ASR typos, merged entity splits, and hallucinations offline."""
+    """Fix common Indonesian ASR typos, hyphen splits, merged entity splits, and hallucinations offline."""
     entities = _extract_reference_entities(title, channel)
     cleaned: list[TranscriptSegment] = []
 
@@ -415,6 +561,10 @@ def clean_transcript_segments_offline(
         low_full = raw_text.lower().strip(".,!? ")
         if any(phrase in low_full for phrase in _HALLUCINATION_PHRASES) and len(raw_text.split()) <= 10:
             continue
+        if _is_prompt_echo_hallucination(raw_text):
+            continue
+
+        raw_text = _fix_whisper_hyphen_spacing(raw_text)
 
         # Merge two accidentally split adjacent tokens that together match a known entity (e.g. "radit ya" -> "Raditya")
         raw_tokens = raw_text.split()
@@ -451,6 +601,9 @@ def clean_transcript_segments_offline(
         if not dedup_tokens:
             continue
         new_text = " ".join(dedup_tokens).strip()
+        for pat, repl in _PHRASE_TYPO_RULES:
+            new_text = pat.sub(lambda m, r=repl: _preserve_case(m.group(0), r), new_text)
+        new_text = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", _MULTI_SPACE_RE.sub(" ", new_text).strip())
         if (
             new_text
             and new_text[0].islower()
@@ -477,11 +630,17 @@ def clean_transcript_segments_offline(
 
 
 def _build_proofread_system_prompt(download: DownloadResult) -> str:
+    clean_title = sanitize_media_title(download.title) or download.title
+    clean_ch = (
+        "-"
+        if (download.channel or "").strip().lower() in {"local file", "local studio", ""}
+        else download.channel
+    )
     return (
         "Anda adalah editor koreksi typo transkrip ASR/Whisper Bahasa Indonesia.\n"
-        f"Konteks Video: '{download.title}' (Channel: {download.channel or '-'}).\n\n"
+        f"Konteks Video: '{clean_title}' (Channel: {clean_ch}).\n\n"
         "ATURAN KETAT (HEMAT TOKEN):\n"
-        "1. Perbaiki HANYA kata yang jelas salah dengar STT/Whisper, salah eja kata serapan, atau nama orang/brand/istilah sesuai konteks video.\n"
+        "1. Perbaiki HANYA kata yang jelas salah dengar STT/Whisper (misal kesalahan fonetik kata Indonesia/serapan Inggris, nama orang/tempat/brand/produk sesuai konteks, awalan 'di '/'ke ' yang salah gabung, atau kata terpotong/gabung).\n"
         "2. PERTAHANKAN gaya bahasa bicara nonformal apa adanya ('gue', 'elo', 'nggak', 'gak', 'banget', 'sih', 'nih', 'tuh', 'gitu', 'kayak', 'bikin', 'sampe'). Jangan diubah jadi bahasa baku!\n"
         "3. JANGAN mengembalikan baris hanya untuk menambah/mengubah koma, titik, atau kapitalisasi kecil. Jika kata sudah benar, LEWATI baris tersebut!\n"
         "4. DILARANG meringkas, menghapus kata penting, memotong kalimat, atau menggabungkan baris.\n"
@@ -756,6 +915,7 @@ async def proofread_clip_segments_with_llm(
         logger=logger,
         cancel_event=cancel_event,
         on_progress=on_progress,
+        max_batches=4,
     )
     if refined_subset is target_segs:
         return segments
