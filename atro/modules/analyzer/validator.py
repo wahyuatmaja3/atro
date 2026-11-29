@@ -76,10 +76,10 @@ def sanitize_sfx_cues(
     parsed.sort(key=lambda c: c.t_sec)
     deduped: list[SfxCueItem] = []
     for c in parsed:
-        if deduped and (c.t_sec - deduped[-1].t_sec) < 1.5:
+        if deduped and (c.t_sec - deduped[-1].t_sec) < 1.1:
             continue
         deduped.append(c)
-        if len(deduped) >= 6:
+        if len(deduped) >= 10:
             break
     return deduped
 
@@ -237,6 +237,17 @@ _HEURISTIC_SFX_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...], str], ...] =
         ("Blush", "Oppai", "pop"),
         "Salah tingkah / malu-malu",
     ),
+    # Podcast banter / satire / punchline / comedy storytelling
+    (
+        ("sindiran", "politik", "presiden", "menteri", "lembaga", "pemerintah", "korupsi", "dituntut", "kontroversi"),
+        ("Vine Boom", "Hell_s Kitchen Dramatic Sound", "Metal Gear Solid Alert", "Crowd Gasp"),
+        "Sindiran tajam / topik sensitif",
+    ),
+    (
+        ("meninggal", "mati duluan", "pecah", "beneran", "berdebat", "panas", "gasken", "gatal", "sombong", "sok tahu"),
+        ("Vine Boom", "Bass Drop", "Ding", "Bonk"),
+        "Punchline obrolan / celetukan tajam",
+    ),
     (
         ("kaget", "anjir", "gila", "parah", "serius", "buset", "plot twist", "ternyata", "waduh", "astaga"),
         ("Vine Boom", "Bass Drop", "Metal Gear Solid Alert", "Ding"),
@@ -249,6 +260,70 @@ _HEURISTIC_SFX_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...], str], ...] =
     ),
 )
 
+_HARSH_PROFANITY_TOKENS: frozenset[str] = frozenset(
+    {
+        "anjing",
+        "bangsat",
+        "asu",
+        "jancok",
+        "jancuk",
+        "tolol",
+        "goblok",
+        "kontol",
+        "memek",
+        "ngentot",
+        "bajingan",
+        "keparat",
+        "babi",
+    }
+)
+
+
+def extract_profanity_censor_events(
+    segments: Sequence[TranscriptSegment],
+    clip_start: float,
+    clip_end: float,
+) -> list[tuple[float, float]]:
+    """Return clip-relative `(start_sec, end_sec)` mute spans for harsh profanity words."""
+    spans: list[tuple[float, float]] = []
+    dur = max(0.2, float(clip_end) - float(clip_start))
+    for seg in segments or []:
+        if seg.end <= clip_start or seg.start >= clip_end:
+            continue
+        words = list(getattr(seg, "words", None) or [])
+        if words:
+            for w in words:
+                clean = re.sub(r"[^\w]+", "", (w.word or "").lower())
+                if clean in _HARSH_PROFANITY_TOKENS:
+                    rs = max(0.0, round(float(w.start) - float(clip_start) - 0.03, 3))
+                    re_t = min(dur, round(float(w.end) - float(clip_start) + 0.04, 3))
+                    if re_t - rs >= 0.08:
+                        spans.append((rs, re_t))
+        else:
+            raw_tokens = (seg.text or "").split()
+            if not raw_tokens:
+                continue
+            seg_d = max(0.2, float(seg.end) - float(seg.start))
+            per_w = seg_d / len(raw_tokens)
+            for idx_tok, tok in enumerate(raw_tokens):
+                clean = re.sub(r"[^\w]+", "", tok.lower())
+                if clean in _HARSH_PROFANITY_TOKENS:
+                    ws = float(seg.start) + idx_tok * per_w
+                    we = ws + max(0.22, min(0.55, per_w))
+                    rs = max(0.0, round(ws - float(clip_start), 3))
+                    re_t = min(dur, round(we - float(clip_start), 3))
+                    if re_t - rs >= 0.08:
+                        spans.append((rs, re_t))
+
+    spans.sort()
+    merged: list[tuple[float, float]] = []
+    for s_t, e_t in spans:
+        if merged and s_t <= merged[-1][1] + 0.12:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e_t))
+        else:
+            merged.append((s_t, e_t))
+    return merged
+
 
 def build_heuristic_sfx_cues(
     segments: Sequence[TranscriptSegment],
@@ -256,14 +331,27 @@ def build_heuristic_sfx_cues(
     clip_end: float,
     available_sfx: Sequence[str],
     edit_format: str = "podcast",
-    max_cues: int = 4,
+    max_cues: int = 8,
+    min_gap_sec: float = 1.6,
 ) -> list[SfxCueItem]:
-    """Infer contextual SFX cues from transcript keywords + gaming rhythm matching available SFX files."""
+    """Infer contextual SFX cues from transcript keywords + conversational rhythm."""
     if not available_sfx or not segments:
         return []
     in_win = [s for s in segments if s.end > clip_start and s.start < clip_end]
     cues: list[SfxCueItem] = []
     used_names: set[str] = set()
+    eff_gap = max(1.0, float(min_gap_sec if edit_format != "game" else min(min_gap_sec, 2.2)))
+
+    # First place word-accurate profanity censors when 'Censor' exists
+    censor_name = _match_available_sfx_name("Censor", available_sfx)
+    if censor_name:
+        for rs, _re_t in extract_profanity_censor_events(in_win, clip_start, clip_end):
+            t_abs = round(clip_start + rs, 3)
+            if not cues or (t_abs - cues[-1].t_sec) >= 1.2:
+                cues.append(SfxCueItem(t_sec=t_abs, sfx_name=censor_name, volume=0.72, reason="Sensor kata kasar"))
+                used_names.add(censor_name)
+            if len(cues) >= max_cues:
+                break
 
     for seg in in_win:
         low = seg.text.lower()
@@ -276,7 +364,6 @@ def build_heuristic_sfx_cues(
                 best_rule = (pref_names, reason)
         if best_rule is not None:
             pref_names, reason = best_rule
-            # Prefer unused SFX first so a clip gets varied reactions instead of repeating 1 sound
             chosen = next(
                 (
                     m
@@ -290,33 +377,39 @@ def build_heuristic_sfx_cues(
             )
             if chosen:
                 t_cue = round(max(clip_start, min(clip_end - 0.15, seg.end - 0.15)), 3)
-                if not cues or (t_cue - cues[-1].t_sec) >= 2.5:
+                if not any(abs(t_cue - c.t_sec) < eff_gap for c in cues):
                     cues.append(SfxCueItem(t_sec=t_cue, sfx_name=chosen, volume=0.72, reason=reason))
                     used_names.add(chosen)
+        cues.sort(key=lambda c: c.t_sec)
         if len(cues) >= max_cues:
             break
 
-    # Gaming rhythm fallback: when gaming transcripts lack explicit Indonesian trigger keywords
-    # (e.g., short exclamations, questions, or dramatic pauses), place contextually fitting meme SFX.
-    if edit_format == "game" and len(cues) < min(3, max_cues) and in_win:
+    # Conversational / gaming rhythm fallback for punchy exclamations, short questions, & pauses
+    if len(cues) < min(5, max_cues) and in_win:
         rhythm_candidates: list[tuple[float, tuple[str, ...], str]] = []
         for idx_s, seg in enumerate(in_win):
             txt = seg.text.strip()
             t_seg = round(max(clip_start + 0.3, min(clip_end - 0.2, seg.end - 0.12)), 3)
             if "?" in txt:
-                rhythm_candidates.append((t_seg, ("Blinking Eyes", "Among Us SUS", "Vine Boom"), "Reaksi pertanyaan / kebingungan"))
+                q_prefs = ("Blinking Eyes", "Among Us SUS", "Vine Boom") if edit_format == "game" else ("pop", "Blinking Eyes", "Ding", "Vine Boom")
+                rhythm_candidates.append((t_seg, q_prefs, "Reaksi pertanyaan / celetukan"))
             elif "!" in txt:
-                rhythm_candidates.append((t_seg, ("Vine Boom", "Bass Drop", "Metal Gear Solid Alert", "Ding"), "Penekanan momen seru"))
-            elif idx_s > 0 and (seg.start - in_win[idx_s - 1].end) >= 0.9:
-                t_gap = round(max(clip_start + 0.2, min(clip_end - 0.2, in_win[idx_s - 1].end + 0.2)), 3)
-                rhythm_candidates.append((t_gap, ("Awkward", "DJ Stop", "Vine Boom"), "Jeda dramatis / freeze"))
+                e_prefs = ("Vine Boom", "Bass Drop", "Metal Gear Solid Alert", "Ding")
+                rhythm_candidates.append((t_seg, e_prefs, "Penekanan punchline seru"))
+            elif idx_s > 0 and (seg.start - in_win[idx_s - 1].end) >= 0.85:
+                t_gap = round(max(clip_start + 0.2, min(clip_end - 0.2, in_win[idx_s - 1].end + 0.18)), 3)
+                p_prefs = ("Awkward", "DJ Stop", "Vine Boom")
+                rhythm_candidates.append((t_gap, p_prefs, "Jeda dramatis / freeze"))
             elif idx_s == len(in_win) - 1:
-                rhythm_candidates.append((t_seg, ("Vine Boom", "Bonk", "pop"), "Punchline penutup klip"))
+                end_prefs = ("Vine Boom", "Bonk", "pop") if edit_format == "game" else ("Crowd Applause", "Vine Boom", "pop")
+                rhythm_candidates.append((t_seg, end_prefs, "Punchline penutup klip"))
+            elif idx_s % 3 == 1 and edit_format != "game":
+                rhythm_candidates.append((t_seg, ("pop", "whoosh", "Ding"), "Aksen ritmis obrolan"))
 
         for t_cand, prefs, reason in rhythm_candidates:
             if len(cues) >= max_cues:
                 break
-            if any(abs(t_cand - c.t_sec) < 2.5 for c in cues):
+            if any(abs(t_cand - c.t_sec) < eff_gap for c in cues):
                 continue
             chosen = next(
                 (
@@ -327,7 +420,7 @@ def build_heuristic_sfx_cues(
                 None,
             ) or next((m for p in prefs if (m := _match_available_sfx_name(p, available_sfx))), None)
             if chosen:
-                cues.append(SfxCueItem(t_sec=t_cand, sfx_name=chosen, volume=0.70, reason=reason))
+                cues.append(SfxCueItem(t_sec=t_cand, sfx_name=chosen, volume=0.68, reason=reason))
                 used_names.add(chosen)
                 cues.sort(key=lambda c: c.t_sec)
 
@@ -409,16 +502,285 @@ def build_heuristic_focus_hints(
     return hints[:10]
 
 
+_DANGLING_START_PREFIXES: tuple[str, ...] = (
+    "iya ",
+    "iya,",
+    "iya.",
+    "nah terus",
+    "nah itu",
+    "jadi itu",
+    "jadi gini",
+    "soalnya",
+    "makanya",
+    "karena itu",
+    "terus ",
+    "terus,",
+    "jadinya",
+)
+_SETUP_PRECEDING_CUES: tuple[str, ...] = (
+    "?",
+    ":",
+    "contoh",
+    "misalnya",
+    "gimana",
+    "kenapa",
+    "apa namanya",
+    "jualan",
+    "beli apa",
+)
+_CONTINUATION_START_WORDS: tuple[str, ...] = (
+    "terus",
+    "jadinya",
+    "akhirnya",
+    "mungkin",
+    "soalnya",
+    "makanya",
+    "karena",
+    "berarti",
+    "kayak",
+    "cuma",
+    "tapi",
+    "dan",
+    "ya udah",
+    "yaudah",
+    "iya",
+    "bener",
+    "pernah",
+    "oh",
+    "gitu",
+    "nah",
+    "pokoknya",
+    "padahal",
+    "so",
+    "and",
+    "but",
+    "then",
+)
+_TRAILING_GLUE_WORDS: frozenset[str] = frozenset(
+    {
+        "yang",
+        "dan",
+        "di",
+        "ke",
+        "dari",
+        "untuk",
+        "karena",
+        "kalau",
+        "kalo",
+        "soalnya",
+        "terus",
+        "tapi",
+        "biar",
+        "sama",
+        "kayak",
+        "itu",
+        "gini",
+        "nih",
+        "tuh",
+        "ya",
+        "kan",
+        "pas",
+        "waktu",
+        "udah",
+        "lagi",
+        "atau",
+    }
+)
+_NEW_TOPIC_TRANSITION_CUES: tuple[str, ...] = (
+    "tapi kalau ",
+    "tapi kalo ",
+    "ngomong-ngomong",
+    "btw ",
+    "selanjutnya",
+    "pertanyaan berikutnya",
+    "ada spesifik",
+    "sekarang kita bahas",
+    "pindah ke topik",
+    "lanjut ke",
+)
+
+
+def _snap_span_to_segments(
+    start: float,
+    end: float,
+    segments: Sequence[TranscriptSegment],
+    video_duration_sec: float,
+) -> tuple[float, float]:
+    """Snap clip boundaries to enclosing TranscriptSegment edges so words are never cut mid-utterance."""
+    if not segments:
+        return start, end
+    overlapping = [s for s in segments if s.end > start + 0.05 and s.start < end - 0.05]
+    if not overlapping:
+        return start, end
+    first_seg = overlapping[0]
+    last_seg = overlapping[-1]
+    snapped_start = first_seg.start if (first_seg.start < start < first_seg.end - 0.12) else start
+    snapped_end = last_seg.end if (last_seg.start + 0.12 < end < last_seg.end) else end
+    snapped_start = max(0.0, min(snapped_start, video_duration_sec))
+    snapped_end = max(snapped_start + 0.5, min(snapped_end, video_duration_sec))
+    return round(snapped_start, 3), round(snapped_end, 3)
+
+
+def _has_unfinished_ending(text: str) -> bool:
+    stripped = (text or "").strip()
+    if not stripped:
+        return False
+    if stripped.endswith((",", "...", "..", "-", ":", ";", "?")):
+        return True
+    last_word = re.sub(r"[^\w]", "", stripped.split()[-1].lower()) if stripped.split() else ""
+    return last_word in _TRAILING_GLUE_WORDS
+
+
+def _starts_with_continuation(text: str) -> bool:
+    low = (text or "").strip().lower()
+    if not low:
+        return False
+    for cue in _CONTINUATION_START_WORDS:
+        if low == cue or low.startswith(cue + " ") or low.startswith(cue + ",") or low.startswith(cue + "?"):
+            return True
+    return False
+
+
+def _looks_like_new_topic_pivot(text: str, gap_sec: float) -> bool:
+    low = (text or "").strip().lower()
+    if not low:
+        return False
+    if any(cue in low for cue in _NEW_TOPIC_TRANSITION_CUES):
+        return True
+    if gap_sec >= 0.40 and low.endswith("?") and len(low.split()) >= 7 and not _starts_with_continuation(low):
+        return True
+    return False
+
+
+def _refine_clip_story_boundaries(
+    clip: ClipCandidate,
+    segments: Sequence[TranscriptSegment],
+    min_bound: float,
+    max_bound: float,
+    max_dur_target: int,
+) -> tuple[ClipCandidate, Optional[str]]:
+    """Rescue dangling hook openings and extend clips cut off mid-story without overlapping neighbors."""
+    if not segments or max_bound <= min_bound:
+        return clip, None
+
+    segs = sorted(segments, key=lambda s: (s.start, s.end))
+    in_indices = [
+        i for i, s in enumerate(segs) if s.end > clip.start_time + 0.05 and s.start < clip.end_time - 0.05
+    ]
+    if not in_indices:
+        return clip, None
+
+    first_idx = in_indices[0]
+    last_idx = in_indices[-1]
+    new_start = clip.start_time
+    new_end = clip.end_time
+    soft_max_span = max(float(max_dur_target) * 1.45, float(max_dur_target) + 35.0)
+
+    # 1. Conservative dangling-start hook rescue (1-2 setup segments when opening depends on immediate setup)
+    first_low = (segs[first_idx].text or "").strip().lower()
+    if first_idx > 0 and any(first_low.startswith(p) for p in _DANGLING_START_PREFIXES):
+        prepended_count = 0
+        probe_idx = first_idx
+        while probe_idx > 0 and prepended_count < 2:
+            prev_seg = segs[probe_idx - 1]
+            cur_seg = segs[probe_idx]
+            cur_low = (cur_seg.text or "").strip().lower()
+            if prepended_count > 0 and not (
+                any(cur_low.startswith(p) for p in _DANGLING_START_PREFIXES)
+                or _starts_with_continuation(cur_low)
+            ):
+                break
+            gap_prev = cur_seg.start - prev_seg.end
+            prev_dur = prev_seg.end - prev_seg.start
+            prev_low = (prev_seg.text or "").strip().lower()
+            has_setup = any(c in prev_low for c in _SETUP_PRECEDING_CUES) or (
+                gap_prev <= 0.65 and not _looks_like_new_topic_pivot(cur_seg.text, gap_prev)
+            )
+            if (
+                prev_seg.start >= min_bound
+                and gap_prev <= 0.90
+                and prev_dur <= 10.0
+                and (new_end - prev_seg.start) <= soft_max_span
+                and (has_setup or prepended_count > 0)
+            ):
+                new_start = round(prev_seg.start, 3)
+                probe_idx -= 1
+                prepended_count += 1
+                if prev_low.endswith("?"):
+                    break
+            else:
+                break
+
+    # 2. Anti-truncation story-end extension
+    extend_cap = min(max_bound, new_end + 25.0, new_start + soft_max_span)
+    cur_idx = last_idx
+    while cur_idx + 1 < len(segs):
+        next_seg = segs[cur_idx + 1]
+        if next_seg.end > extend_cap:
+            break
+        gap = next_seg.start - new_end
+        if gap >= 1.5:
+            break
+        if _looks_like_new_topic_pivot(next_seg.text, gap):
+            break
+
+        cur_seg = segs[cur_idx]
+        cur_txt = (cur_seg.text or "").strip()
+        tight_mid_sentence = (gap <= 0.45 and cur_txt != "" and not cur_txt.endswith((".", "!")))
+        if (_has_unfinished_ending(cur_txt) and gap <= 1.1) or tight_mid_sentence or (
+            gap <= 0.85 and _starts_with_continuation(next_seg.text)
+        ):
+            cur_idx += 1
+            new_end = round(next_seg.end, 3)
+            continue
+
+        # Look ahead 1..3 continuous segments that terminate at a clear natural pause (>= 1.5s)
+        pause_target_idx: Optional[int] = None
+        probe_end = new_end
+        for look_idx in range(cur_idx + 1, min(len(segs), cur_idx + 4)):
+            cand_seg = segs[look_idx]
+            if cand_seg.end > extend_cap or (cand_seg.end - new_end) > 14.0:
+                break
+            step_gap = cand_seg.start - probe_end
+            if step_gap > 0.70 or _looks_like_new_topic_pivot(cand_seg.text, step_gap):
+                break
+            probe_end = cand_seg.end
+            after_gap = (segs[look_idx + 1].start - cand_seg.end) if (look_idx + 1 < len(segs)) else 99.0
+            if after_gap >= 1.5:
+                pause_target_idx = look_idx
+                break
+        if pause_target_idx is not None:
+            cur_idx = pause_target_idx
+            new_end = round(segs[pause_target_idx].end, 3)
+        break
+
+    if new_start == clip.start_time and new_end == clip.end_time:
+        return clip, None
+
+    note = (
+        f"Batas cerita klip '{clip.title}' dirapikan ({clip.start_time:.2f}-{clip.end_time:.2f}s -> "
+        f"{new_start:.2f}-{new_end:.2f}s) agar hook & penutup tuntas."
+    )
+    return clip.model_copy(update={"start_time": new_start, "end_time": new_end}), note
+
+
 def validate_and_sanitize_clips(
     raw_response: GeminiClipSelectionSchema,
     video_duration_sec: float,
     request: JobRequest,
     available_sfx: Optional[Sequence[str]] = None,
+    transcript_segments: Optional[Sequence[TranscriptSegment]] = None,
 ) -> tuple[list[ClipCandidate], list[str]]:
-    """Clamp timestamps, resolve overlaps, validate ranges, and collect non-fatal warnings."""
+    """Clamp timestamps, snap/complete story bounds, resolve overlaps, and collect warnings."""
     warnings: list[str] = []
     if not raw_response.clips:
         raise ValueError("Model gemini-4-neon tidak mengembalikan klip apa pun.")
+
+    ordered_segments = (
+        sorted(transcript_segments, key=lambda s: (s.start, s.end))
+        if transcript_segments
+        else []
+    )
 
     sanitized: list[ClipCandidate] = []
     for idx, item in enumerate(raw_response.clips, start=1):
@@ -427,6 +789,8 @@ def validate_and_sanitize_clips(
 
         start = max(0.0, min(float(item.start_time), video_duration_sec))
         end = max(0.0, min(float(item.end_time), video_duration_sec))
+        if ordered_segments and end > start:
+            start, end = _snap_span_to_segments(start, end, ordered_segments, video_duration_sec)
 
         if end <= start:
             warnings.append(f"Klip '{title}' dibuang karena end_time ({item.end_time}) <= start_time ({item.start_time}).")
@@ -560,10 +924,28 @@ def validate_and_sanitize_clips(
         )
         accepted = accepted[: request.clip_count]
 
+    # Refine story boundaries on accepted clips without introducing overlaps
+    if ordered_segments and accepted:
+        by_time = sorted(range(len(accepted)), key=lambda i: accepted[i].start_time)
+        for pos, orig_idx in enumerate(by_time):
+            prev_end = accepted[by_time[pos - 1]].end_time + 0.2 if pos > 0 else 0.0
+            next_start = accepted[by_time[pos + 1]].start_time - 0.2 if (pos + 1 < len(by_time)) else video_duration_sec
+            refined, ref_note = _refine_clip_story_boundaries(
+                accepted[orig_idx],
+                segments=ordered_segments,
+                min_bound=max(0.0, prev_end),
+                max_bound=min(video_duration_sec, next_start),
+                max_dur_target=request.max_duration_sec,
+            )
+            accepted[orig_idx] = refined
+            if ref_note:
+                warnings.append(ref_note)
+
     # Soft target duration check (warn only, never fail)
+    soft_warn_max = max(request.max_duration_sec * 1.45, request.max_duration_sec + 30.0)
     for clip in accepted:
         dur = clip.end_time - clip.start_time
-        if dur < request.min_duration_sec * 0.8 or dur > request.max_duration_sec * 1.25:
+        if dur < request.min_duration_sec * 0.8 or dur > soft_warn_max:
             warnings.append(
                 f"Durasi klip '{clip.title}' ({dur:.1f}s) di luar target ideal {request.min_duration_sec}-{request.max_duration_sec}s."
             )

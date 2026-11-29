@@ -29,7 +29,7 @@ from atro.modules.analyzer.validator import (
     validate_and_sanitize_clips,
 )
 from atro.modules.cutter.sfx import list_all_sfx_names
-from atro.modules.transcriber.service import format_transcript_lines
+from atro.modules.transcriber.service import format_transcript_for_analysis
 
 
 def build_gemini_config(system_instruction: str) -> types.GenerateContentConfig:
@@ -93,7 +93,7 @@ class AnalyzerService:
             raise RuntimeError("Transkrip kosong; tidak ada konten untuk dianalisis.")
 
         available_sfx = list_all_sfx_names()
-        formatted_transcript = format_transcript_lines(transcript)
+        formatted_transcript = format_transcript_for_analysis(transcript)
         system_instruction = build_system_instruction(
             request,
             download.duration_sec,
@@ -170,6 +170,7 @@ class AnalyzerService:
             video_duration_sec=download.duration_sec,
             request=request,
             available_sfx=available_sfx,
+            transcript_segments=transcript.segments,
         )
         for clip in clips:
             if not clip.focus_hints:

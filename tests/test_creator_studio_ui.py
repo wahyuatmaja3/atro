@@ -130,6 +130,10 @@ def test_home_quick_clip_hero_drop_duration_chips_and_projects(tmp_path: Path, m
     win = mw_mod.MainWindow()
     try:
         hp = win.home_page
+        # Default "Auto" duration chip (20-90s) must stay synced with MainWindow spins on startup
+        assert win.min_dur_spin.value() == 20
+        assert win.max_dur_spin.value() == 90
+
         hp.duration_bar.set_duration("30s", emit_signal=True)
         assert win.min_dur_spin.value() == 15
         assert win.max_dur_spin.value() == 35

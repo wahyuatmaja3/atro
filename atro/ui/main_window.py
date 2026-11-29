@@ -395,6 +395,7 @@ class MainWindow(QMainWindow):
         self.init_layout_mode_combo.addItem("PiP Facecam", "pip_facecam")
         self.init_layout_mode_combo.addItem("Bingkai + Blur", "blurred_frame")
         self.init_layout_mode_combo.addItem("2 Pembicara", "multi_speaker_split")
+        self.init_layout_mode_combo.addItem("3 Pembicara Stack", "three_speaker_split")
         self.init_layout_mode_combo.currentIndexChanged.connect(self._on_step2_style_mutated)
 
         self.init_pip_shape_combo = QComboBox()
@@ -855,6 +856,12 @@ class MainWindow(QMainWindow):
         hp.project_selected.connect(self._on_job_card_clicked)
         hp.project_studio_requested.connect(self._on_project_studio_requested)
         hp.duration_preset_changed.connect(self._on_home_duration_preset)
+        if (
+            self._settings.default_min_duration_sec == 30
+            and self._settings.default_max_duration_sec == 60
+            and hp.duration_bar.current_duration() == "auto"
+        ):
+            self._on_home_duration_preset("auto", 20, 90)
 
         hp.subtitles_switch.toggled.connect(lambda c: self.subtitles_chk.setChecked(c))
         self.subtitles_chk.toggled.connect(lambda c: self._sync_switch(hp.subtitles_switch, c))
@@ -1085,6 +1092,8 @@ class MainWindow(QMainWindow):
         cfg.overlays.climax_effects.progress_bar_enabled = self.viral_polish_chk.isChecked()
         cfg.overlays.climax_effects.contrast_boost_enabled = self.viral_polish_chk.isChecked()
         cfg.sync_subtitle_anchor()
+        if cfg.overlays.source_credit.enabled and not cfg.overlays.source_credit.text.strip():
+            cfg.overlays.source_credit.text = "YT CHANNEL PODCAST"
         if cfg.audio.contextual_sfx_enabled and not cfg.audio.sfx_cues:
             from atro.core.composer_schema import ComposerSfxCue
 
@@ -1783,13 +1792,17 @@ class MainWindow(QMainWindow):
         if plat == "youtube_shorts":
             self.aspect_combo.setCurrentText("9:16")
             if self.max_dur_spin.value() > 60:
-                self.max_dur_spin.setValue(58)
+                self.max_dur_spin.setValue(60)
             if self.min_dur_spin.value() > 45:
                 self.min_dur_spin.setValue(20)
+            if hasattr(self, "home_page"):
+                self.home_page.duration_bar.set_duration("60s", emit_signal=False)
         else:
             self.aspect_combo.setCurrentText("9:16")
             if self.max_dur_spin.value() < 75:
                 self.max_dur_spin.setValue(90)
+            if hasattr(self, "home_page"):
+                self.home_page.duration_bar.set_duration("auto", emit_signal=False)
 
     def _load_offline_demo_project(self) -> None:
         try:

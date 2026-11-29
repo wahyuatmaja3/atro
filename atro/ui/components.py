@@ -263,7 +263,7 @@ class DurationChipBar(QWidget):
         for key, label, tip in [
             ("30s", "30s", "Klip super pendek & punchy (15–35 detik)"),
             ("60s", "60s", "Klip standar TikTok / Shorts / Reels (35–65 detik)"),
-            ("auto", "Auto", "AI pilih durasi optimal sesuai konteks (20–90 detik)"),
+            ("auto", "Auto", "AI pilih durasi optimal sesuai ketuntasan cerita (20–90 detik)"),
         ]:
             btn = QPushButton(label)
             btn.setObjectName("DurationChip")

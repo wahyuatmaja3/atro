@@ -33,10 +33,11 @@ def build_system_instruction(
         )
 
     plat_label = (
-        "TikTok (ritme storytelling kuat, pacing dinamis 20-120 detik)"
+        "TikTok (hook kuat di 2 detik pertama, alur storytelling utuh dan tuntas hingga selesai)"
         if getattr(request, "platform_target", "youtube_shorts") == "tiktok"
-        else "YouTube Shorts (hook super tajam di 1.5 detik pertama, padat <= 60 detik)"
+        else "YouTube Shorts (hook tajam di 2 detik pertama, padat namun WAJIB menuntaskan cerita/bahasan sampai klimaks & penutup)"
     )
+    soft_max_dur = min(180, max(request.max_duration_sec + 30, int(round(request.max_duration_sec * 1.4))))
     excluded = getattr(request, "excluded_time_spans", None) or []
     excluded_note = ""
     if excluded:
@@ -55,19 +56,22 @@ def build_system_instruction(
     sfx_guidance = ""
     if sfx_list:
         sfx_catalog_text = format_sfx_catalog_for_prompt(sfx_list, edit_format=request.edit_format)
-        gaming_sfx_note = (
-            "Untuk klip GAMING, prioritaskan momen clutch, rage, fail, sus/impostor, jumpscare, loot, disconnect, "
-            "diam canggung, atau freeze punchline agar SFX & zoom-in/out terasa hidup.\n"
-            if request.edit_format == "game"
-            else ""
-        )
-        sfx_guidance = (
-            "- sfx_cues (opsional): Pilih 1-5 momen punchline, kaget, canggung, tertawa, fail, clutch, atau penekanan cerita "
-            "di dalam klip untuk dipicu efek suara meme (t_sec dalam detik absolut transkrip, sfx_name, reason). "
-            f"{gaming_sfx_note}"
-            "Berikan jarak minimal 2.5 detik antar SFX dan HANYA gunakan nama persis dari daftar SFX & konteks pemakaian berikut:\n"
-            f"{sfx_catalog_text}\n"
-        )
+        if request.edit_format == "game":
+            format_sfx_note = (
+                "- sfx_cues (opsional): Pilih 2-6 momen punchline, kaget, canggung, tertawa, fail, clutch, atau penekanan cerita "
+                "di dalam klip untuk dipicu efek suara meme (t_sec dalam detik absolut transkrip, sfx_name, reason). "
+                "Untuk klip GAMING, prioritaskan momen clutch, rage, fail, sus/impostor, jumpscare, loot, disconnect, "
+                "diam canggung, atau freeze punchline agar SFX & zoom-in/out terasa hidup.\n"
+                "Berikan jarak minimal 2.0 detik antar SFX dan HANYA gunakan nama persis dari daftar SFX & konteks pemakaian berikut:\n"
+            )
+        else:
+            format_sfx_note = (
+                "- sfx_cues (opsional): Pilih 3-8 momen punchline komedi, sindiran tajam, keceplosan, reaksi kaget, tawa pecah, "
+                "hening canggung, fakta cuan, atau umpatan kasar ('Censor') untuk dipicu efek suara interaktif gaya clipper viral "
+                "(t_sec dalam detik absolut transkrip, sfx_name, reason).\n"
+                "Berikan jarak minimal 1.4 detik antar SFX dan HANYA gunakan nama persis dari daftar SFX & konteks pemakaian berikut:\n"
+            )
+        sfx_guidance = f"{format_sfx_note}{sfx_catalog_text}\n"
 
     return (
         "Anda adalah editor video short-form profesional yang mengkurasi momen terbaik dari transkrip video.\n"
@@ -76,10 +80,13 @@ def build_system_instruction(
         "dari transkrip ber-timestamp berikut.\n\n"
         f"{format_guidance}\n"
         "Kriteria Wajib Setiap Klip:\n"
-        "1. Hook kuat di 3 detik pertama: kalimat pembuka langsung memancing rasa ingin tahu, kontras, pertanyaan tajam, atau klaim kuat.\n"
-        "2. Klimaks & payoff jelas: memiliki alur ide utuh (pembuka -> inti/konflik -> penutup/kesimpulan yang memuaskan).\n"
-        "3. Tidak terpotong di tengah kalimat: start_time dan end_time HARUS berada pada batas awal dan akhir segmen/kalimat yang utuh.\n"
-        f"4. Target durasi: usahakan setiap klip berdurasi antara {request.min_duration_sec} hingga {request.max_duration_sec} detik.\n"
+        "1. Pemilihan Hook Kuat & Mandiri (start_time): kalimat pembuka di 2-3 detik pertama harus langsung memancing rasa ingin tahu, kontras, pertanyaan tajam, pengakuan unik, atau konflik jelas yang bisa langsung dipahami penonton baru.\n"
+        "   • DILARANG memulai klip di tengah kalimat atau pada kata sambung/jawaban yang menggantung tanpa konteks (misal: 'Nah terus...', 'Jadi itu...', 'Iya, lo...', 'Terus...', 'Soalnya...', 'Makanya...'). Jika inti cerita baru jelas setelah mendengar pertanyaan host atau 1-2 kalimat pengantar tepat sebelumnya, sertakan kalimat pengantar tersebut pada start_time.\n"
+        "2. Alur Cerita Utuh & Anti Terpotong (end_time): wajib memiliki alur lengkap (pembuka/hook -> inti/konflik -> klimaks/punchline -> penutup/kesimpulan/reaksi yang memuaskan).\n"
+        "   • WAJIB CEK 3-5 SEGMEN SETELAH calon end_time: jika pembicara masih melanjutkan cerita/penjelasan yang sama, masih memberi contoh ('Terus pernah...', 'Kayak...', 'Soalnya...'), atau belum sampai ke punchline/tawa/kesimpulan sebelum jeda topik (`--- [JEDA ...] ---`) atau pertanyaan topik baru, JANGAN dipotong! Perpanjang end_time sampai bahasan benar-benar tuntas.\n"
+        "   • Hentikan klip tepat setelah penutup/reaksi selesai; jangan menyeret pertanyaan topik baru yang berbeda.\n"
+        "3. Tidak terpotong di tengah segmen: start_time dan end_time HARUS disalin persis dari batas awal dan akhir segmen transkrip yang utuh.\n"
+        f"4. Target durasi vs Ketuntasan Cerita: rentang target adalah {request.min_duration_sec} hingga {request.max_duration_sec} detik, NAMUN KETUNTASAN CERITA SELALU LEBIH PENTING DARI BATAS DURASI KAKU! Jika topik membutuhkan tambahan waktu (hingga ~{soft_max_dur} detik) agar pembicara selesai bercerita sampai tuntas, utamakan menuntaskan cerita daripada memotong di tengah bahasan.\n"
         "5. Tidak tumpang tindih (non-overlapping): rentang waktu antar klip tidak boleh saling bertumpukan.\n"
         f"6. Batas waktu valid: start_time >= 0 dan end_time <= {video_duration_sec:.2f} detik.{excluded_note}\n\n"
         "Aturan Gaya Judul & Output JSON:\n"
