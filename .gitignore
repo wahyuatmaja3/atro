@@ -14,6 +14,7 @@ dist/
 
 # Runtime Workspace & Secrets
 workspace/
+backsound/
 .env
 config.json
 bin/

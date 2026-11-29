@@ -536,6 +536,39 @@ _CATALOG_BY_NORM_KEY: dict[str, SfxContextSpec] = {}
 for _spec in SFX_GAMING_CONTEXT_CATALOG:
     _CATALOG_BY_NORM_KEY[re.sub(r"[^a-z0-9]+", "", _spec.name.lower())] = _spec
 
+_PODCAST_USAGE_BY_NAME: dict[str, str] = {
+    "whoosh": "Transisi cepat antar topik, ganti angle kamera, atau zoom-in/out mendadak",
+    "swipe": "Geser topik obrolan, pindah sudut pandang host ke tamu, atau masuk split-screen",
+    "pop": "Aksen celetukan lucu, konfirmasi cepat ('oke!'), atau munculnya pil/ikon Share",
+    "Whoosh (7 Different Whooshes)": "Transisi dinamis antar kalimat punchline atau potong jeda cepat",
+    "Vine Boom": "Punchline tajam, sindiran nyelekit, fakta mengejutkan, atau pengakuan tak terduga",
+    "Vine Boom but perfectly bass boosted": "Punchline puncak / roast keras / sindiran politik atau tokoh yang bikin studio heboh",
+    "Bass Drop": "Klimaks cerita, plot twist besar, atau penegasan argumen telak",
+    "Hell_s Kitchen Dramatic Sound": "Tensi memanas saat debat, keceplosan bahaya, atau pengakuan kontroversial",
+    "Metal Gear Solid Alert": "Reaksi kaget ('Hah?!'), salah sebut nama/lembaga, atau momen keceplosan",
+    "Crowd Gasp": "Satu studio kaget/syok mendengar cerita gila atau pengakuan jujur",
+    "Among Us SUS": "Celetukan mencurigakan, tuduhan bercanda, atau sindiran 'agak lain'",
+    "Censor": "Sensor kata kasar/umpatan ('a***g', 'b****t') seperti standar bleep TV & Shorts komedi",
+    "Awkward": "Hening canggung (krik-krik), jokes garing, atau lawan bicara mendadak kicep",
+    "Blinking Eyes": "Ekspresi bengong/loading ('Maksudnya?', 'Gimana-gimana?') saat bingung dengar cerita",
+    "DJ Stop": "Record scratch mendadak pas salah ngomong, fakta kebalik, atau potong argumen",
+    "Fart with Reverb": "Anti-klimaks kocak, kesombongan yang langsung terbantahkan, atau jokes receh",
+    "Bonk": "Celetukan bodoh/blunder, kena skakmat, atau roast ringan ke lawan bicara",
+    "Bamboo Hit": "Tamparan argumen telak, tektokan roast cepat antar komika",
+    "Cartoon Dizzybirds": "Pusing dengar alasan ngelantur atau cerita muter-muter kocak",
+    "Cartoon Phone Talking": "Lawakan mengomel panjang / yapping / ceramah host ke tamu",
+    "Spongebob Sad Face": "Curhat nyesek, cerita apes/gagal, atau nasib sial masa lalu ('boowomp')",
+    "Cash Register (Kaching)": "Topik duit, bayaran, harga fantastis, cuan, atau gaji pertama",
+    "Ding": "Momen 'bener juga!' (aha moment), fakta tepat sasaran, atau jawaban pas",
+    "Crowd Applause": "Tepuk tangan saat punchline pecah, cerita sukses, atau sarkasme ke tamu",
+    "Rizz": "Momen pamer/sok ganteng, gombalan, atau aksi percaya diri berlebihan",
+    "Blush": "Malu-malu salting setelah diledek host/tamu",
+    "FAHH": "Teriakan kaget/lebay komedi saat cerita absurd atau reaksi pecah",
+    "Taco Bell": "Kena karma instan atau punchline sarkas singkat yang ngena banget",
+    "Prowler Goku": "Aura mengintimidasi saat menantang argumen atau bahas topik sensitif",
+    "Water Droplet": "Transisi halus/celetukan segar saat obrolan santai",
+}
+
 
 def list_sfx_context_catalog() -> tuple[SfxContextSpec, ...]:
     """Return the curated gaming/meme usage catalog for all bundled SFX files."""
@@ -554,7 +587,7 @@ def format_sfx_catalog_for_prompt(
     available_sfx: Sequence[str],
     edit_format: str = "podcast",
 ) -> str:
-    """Format available SFX with their gaming/meme usage contexts for LLM clip curation prompts."""
+    """Format available SFX with podcast/comedy or gaming usage contexts for LLM curation."""
     avail_set = {re.sub(r"[^a-z0-9]+", "", s.lower()): s for s in available_sfx if s and s.strip()}
     lines: list[str] = []
     seen: set[str] = set()
@@ -564,11 +597,13 @@ def format_sfx_catalog_for_prompt(
             continue
         exact_name = avail_set[nkey]
         seen.add(nkey)
-        if spec.is_transition_sfx and spec.category == "transition" and edit_format == "game":
-            # Keep transition whoosh/swipe separate from contextual meme punchlines unless useful
-            lines.append(f"  * {exact_name}: {spec.usage_id} [transisi]")
+        if edit_format == "game":
+            desc = spec.usage_id
+            tag = " [transisi]" if (spec.is_transition_sfx and spec.category == "transition") else ""
         else:
-            lines.append(f"  * {exact_name}: {spec.usage_id}")
+            desc = _PODCAST_USAGE_BY_NAME.get(spec.name, spec.usage_id)
+            tag = " [transisi]" if (spec.is_transition_sfx and spec.category == "transition") else ""
+        lines.append(f"  * {exact_name}: {desc}{tag}")
     for nkey, orig in avail_set.items():
         if nkey not in seen:
             lines.append(f"  * {orig}: SFX kustom pengguna")
