@@ -41,7 +41,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from atro.config import AppSettings, save_settings
+from atro.config import AppSettings, get_app_base_dir, save_settings
 from atro.core.composer_schema import (
     ClipComposerConfig,
     CommentBubbleItem,
@@ -53,6 +53,7 @@ from atro.core.presets import (
     CAPTION_RECIPES,
     HOOK_STYLE_RECIPES,
     READY_TEMPLATES,
+    TEMPLATE_CATEGORIES,
     apply_caption_recipe,
     apply_hook_style_recipe,
     build_preset_config,
@@ -78,7 +79,7 @@ from atro.core.schemas import (
     TranscriptResult,
     TranscriptSegment,
 )
-from atro.modules.cutter.backsound import scan_backsound_tracks
+from atro.modules.cutter.backsound import resolve_backsound_tracks, scan_backsound_tracks
 from atro.modules.cutter.composer_renderer import (
     detect_composer_shot_crops_sync,
     render_hook_style_thumbnail_qimage,
@@ -681,8 +682,14 @@ class ClipStudioWidget(QWidget):
 
         self.save_tpl_menu_btn = QPushButton("Template ▾")
         self.save_tpl_menu_btn.setObjectName("SmallAction")
-        self.save_tpl_menu_btn.setToolTip("Simpan, muat, atau ekspor paket template (.json / .atrotpl)")
+        self.save_tpl_menu_btn.setToolTip("Pilih template siap pakai atau simpan, muat, dan ekspor paket template")
         tpl_menu = QMenu(self.save_tpl_menu_btn)
+        tpl_menu.addAction("Pilih Template Siap Pakai (Galeri)...").triggered.connect(
+            self._open_template_picker_dialog
+        )
+        self._quick_templates_menu = tpl_menu.addMenu("Terapkan Template Cepat")
+        self._quick_templates_menu.aboutToShow.connect(self._populate_quick_templates_menu)
+        tpl_menu.addSeparator()
         tpl_menu.addAction("Simpan Preset Gaya (.json)...").triggered.connect(self._save_preset_dialog)
         tpl_menu.addAction("Muat Preset Gaya (.json)...").triggered.connect(self._load_preset_dialog)
         tpl_menu.addSeparator()
@@ -2391,6 +2398,12 @@ class ClipStudioWidget(QWidget):
         new_cfg.canvas_height = self._config.canvas_height
         new_cfg.sync_subtitle_anchor()
         new_cfg.transcript_overrides = list(self._config.transcript_overrides)
+        if new_cfg.overlays.source_credit.enabled and not new_cfg.overlays.source_credit.text.strip():
+            chan = (self._download.channel or "").strip() if self._download else ""
+            if chan and chan.lower() != "local file":
+                new_cfg.overlays.source_credit.text = chan.upper() if chan.upper().startswith("YT") else f"YT {chan.upper()}"
+            else:
+                new_cfg.overlays.source_credit.text = "PODCAST HIGHLIGHT"
         if self._config.audio.sfx_cues:
             new_cfg.audio.sfx_cues = [c.model_copy(deep=True) for c in self._config.audio.sfx_cues]
         elif new_cfg.audio.contextual_sfx_enabled and self._transcript_segments:
@@ -2405,7 +2418,7 @@ class ClipStudioWidget(QWidget):
                 if (
                     tpl_meta.get("category") == "Gaming"
                     or "gaming" in preset_id.lower()
-                    or new_cfg.layout.interactive_reaction_cuts
+                    or (new_cfg.layout.interactive_reaction_cuts and "podcast" not in preset_id.lower())
                 )
                 else str(tpl_meta.get("job_edit_format") or "podcast")
             )
@@ -2435,6 +2448,70 @@ class ClipStudioWidget(QWidget):
             if self._config.layout.speaker_turns:
                 new_cfg.layout.speaker_turns = [t.model_copy(deep=True) for t in self._config.layout.speaker_turns]
         self._load_config_into_ui(new_cfg)
+
+    def _populate_quick_templates_menu(self) -> None:
+        menu = getattr(self, "_quick_templates_menu", None)
+        if menu is None:
+            return
+        menu.clear()
+        packs = reload_ready_templates()
+        active_tid = normalize_ready_template_id(self._config.preset_id) if self._config.preset_id in packs else ""
+        by_cat: dict[str, list[tuple[str, str]]] = {}
+        for tid, meta in packs.items():
+            cat = str(meta.get("category") or "Lainnya")
+            by_cat.setdefault(cat, []).append((tid, str(meta.get("title") or tid)))
+
+        ordered_cats = [c for c in TEMPLATE_CATEGORIES if c in by_cat] + [
+            c for c in by_cat if c not in TEMPLATE_CATEGORIES
+        ]
+        for cat in ordered_cats:
+            sub = menu.addMenu(cat)
+            for tid, title in by_cat[cat]:
+                act = sub.addAction(title)
+                act.setCheckable(True)
+                act.setChecked(tid == active_tid)
+                act.triggered.connect(lambda _chk=False, _tid=tid: self.apply_preset(_tid))
+
+    def _open_template_picker_dialog(self) -> None:
+        from atro.ui.widgets.template_gallery import TemplateGalleryWidget
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Pilih Template Studio")
+        dlg.resize(900, 620)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(10)
+
+        hdr = QLabel("Klik salah satu template siap pakai untuk langsung diterapkan ke klip aktif:")
+        hdr.setObjectName("MutedText")
+        lay.addWidget(hdr)
+
+        favs = list(self._settings_provider().favorite_templates)
+        gallery = TemplateGalleryWidget(columns=3, favorites=favs, parent=dlg)
+        active_tid = (
+            normalize_ready_template_id(self._config.preset_id)
+            if self._config.preset_id in READY_TEMPLATES
+            else ""
+        )
+        if active_tid:
+            gallery.set_selected(active_tid)
+
+        def _on_pick(tid: str) -> None:
+            self.apply_preset(tid)
+            dlg.accept()
+
+        gallery.template_selected.connect(_on_pick)
+        gallery.favorite_toggled.connect(self._on_template_favorite_toggled)
+        lay.addWidget(gallery, 1)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        close_btn = QPushButton("Tutup")
+        close_btn.setObjectName("SmallAction")
+        close_btn.clicked.connect(dlg.reject)
+        btn_row.addWidget(close_btn)
+        lay.addLayout(btn_row)
+        dlg.exec()
 
     def _refresh_saved_templates_list(self) -> None:
         if not hasattr(self, "saved_templates_list"):
@@ -3404,7 +3481,10 @@ class ClipStudioWidget(QWidget):
     def _refresh_bgm_tracks_combo(self, bgm_dir_str: str, selected: Optional[str]) -> None:
         self.bgm_track_combo.blockSignals(True)
         self.bgm_track_combo.clear()
-        tracks = scan_backsound_tracks(Path(bgm_dir_str)) if bgm_dir_str else []
+        bgm_path = Path(bgm_dir_str) if bgm_dir_str else None
+        default_dir = (get_app_base_dir() / "backsound").resolve()
+        allow_fallback = bgm_path is None or bgm_path.resolve() == default_dir
+        tracks = resolve_backsound_tracks(bgm_path, allow_builtin_fallback=allow_fallback)
         if not tracks:
             self.bgm_track_combo.addItem("(Folder kosong)", None)
         else:

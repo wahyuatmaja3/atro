@@ -348,3 +348,31 @@ def test_embedded_settings_page_persists_changes(tmp_path: Path, monkeypatch) ->
     finally:
         win.close()
         win.deleteLater()
+
+
+def test_studio_template_menu_exposes_gallery_and_quick_templates(tmp_path: Path) -> None:
+    ensure_qt_gui_app()
+    settings = AppSettings(
+        workspace_dir=tmp_path / "ws",
+        bin_dir=tmp_path / "bin",
+        backsound_dir=tmp_path / "bgm",
+    )
+    studio = ClipStudioWidget(settings_provider=lambda: settings)
+    try:
+        tpl_menu = studio.save_tpl_menu_btn.menu()
+        assert tpl_menu is not None
+        labels = [a.text() for a in tpl_menu.actions() if not a.isSeparator()]
+        assert "Pilih Template Siap Pakai (Galeri)..." in labels
+        assert "Terapkan Template Cepat" in labels
+
+        studio._populate_quick_templates_menu()
+        cat_menus = {a.text(): a.menu() for a in studio._quick_templates_menu.actions() if a.menu() is not None}
+        assert "Podcast" in cat_menus
+        pod_actions = {a.text(): a for a in cat_menus["Podcast"].actions()}
+        assert "Podcast Clipper Interaktif (Viral Shorts)" in pod_actions
+        pod_actions["Podcast Clipper Interaktif (Viral Shorts)"].trigger()
+        assert studio.current_config().preset_id == "podcast_clipper_interaktif"
+        assert studio.ctrl_tabs.count() == 4
+    finally:
+        studio.close()
+        studio.deleteLater()
